@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "briefs": [
+    {
+      "id": "01-harbour-people", "format": "txt", "language": "en", "model": true,
+      "lines": ["Harbour Studio is opening an operations office in May.", "Create the organizational unit Operations. Add the user Operations/PilotEditor to the group Operations/Editors."],
+      "expected": [
+        {"row": 2, "quote": "Create the organizational unit Operations.", "family": "ou", "type": "object", "target": "ou:operations", "clarification": true},
+        {"row": 2, "quote": "Add the user Operations/PilotEditor to the group Operations/Editors.", "family": "membership", "type": "membership", "target": "user:operations/piloteditor → group:operations/editors", "clarification": true}
+      ]
+    },
+    {
+      "id": "02-atelier-finance", "format": "docx", "language": "fr", "model": true,
+      "lines": ["Note de service de l’Atelier des Dunes.", "Les employés de Finance doivent pouvoir accéder au partage Finances. Les employés de la communication ne doivent pas disposer de cet accès.", "Toute nouvelle attribution doit être approuvée par la direction financière."],
+      "expected": [
+        {"row": 2, "quote": "Les employés de Finance doivent pouvoir accéder au partage Finances.", "family": "resource", "type": "business", "effect": "allow", "clarification": true},
+        {"row": 2, "quote": "Les employés de la communication ne doivent pas disposer de cet accès.", "family": "resource", "type": "business", "effect": "deny", "clarification": true},
+        {"row": 3, "quote": "Toute nouvelle attribution doit être approuvée par la direction financière.", "family": "resource", "type": "business", "effect": "require", "clarification": true}
+      ]
+    },
+    {
+      "id": "03-cobalt-it", "format": "txt", "language": "en", "model": true,
+      "lines": ["Create separate administrative identities for IT personnel and allow the helpdesk to reset passwords only for approved standard employee accounts."],
+      "expected": [
+        {"row": 1, "quote": "Create separate administrative identities for IT personnel", "family": "user", "type": "business", "clarification": true},
+        {"row": 1, "quote": "allow the helpdesk to reset passwords only for approved standard employee accounts.", "family": "delegation", "type": "business", "effect": "allow", "clarification": true}
+      ]
+    },
+    {
+      "id": "04-lisiere-unites", "format": "docx", "language": "fr",
+      "lines": ["Pour accueillir la nouvelle équipe, créez l’unité d’organisation Logistique.", "Créer le groupe de sécurité Logistique/Quai."],
+      "expected": [
+        {"row": 1, "quote": "Pour accueillir la nouvelle équipe, créez l’unité d’organisation Logistique.", "family": "ou", "type": "object", "target": "ou:logistique", "clarification": true},
+        {"row": 2, "quote": "Créer le groupe de sécurité Logistique/Quai.", "family": "group", "type": "object", "target": "group:logistique/quai", "clarification": true}
+      ]
+    },
+    {
+      "id": "05-willow-archive", "format": "pdf", "language": "en",
+      "lines": ["Records staff must have read access to the Archive share except for contractors."],
+      "expected": [{"row": 1, "quote": "Records staff must have read access to the Archive share except for contractors.", "family": "resource", "type": "business", "effect": "allow", "clarification": true}]
+    },
+    {
+      "id": "06-orbite-matrice", "format": "xlsx", "language": "fr",
+      "rows": [["Acteur", "Ressource", "Accès", "Responsable"], ["Comptabilité", "GrandLivre", "Lecture autorisée", "Direction Finance"], ["Stagiaires", "GrandLivre", "Accès interdit", "Direction Finance"]],
+      "expected": [
+        {"row": 2, "quote": "Comptabilité | GrandLivre | Lecture autorisée | Direction Finance", "family": "resource", "type": "business", "effect": "allow", "clarification": true},
+        {"row": 3, "quote": "Stagiaires | GrandLivre | Accès interdit | Direction Finance", "family": "resource", "type": "business", "effect": "deny", "clarification": true}
+      ]
+    },
+    {
+      "id": "07-fir-access", "format": "xlsx", "language": "en",
+      "rows": [["Actor", "Resource", "Access", "Owner"], ["Clinical Records", "Research", "Read only", "Data Steward"], ["Visitors", "Research", "No access", "Data Steward"]],
+      "expected": [
+        {"row": 2, "quote": "Clinical Records | Research | Read only | Data Steward", "family": "resource", "type": "business", "effect": "allow", "clarification": true},
+        {"row": 3, "quote": "Visitors | Research | No access | Data Steward", "family": "resource", "type": "business", "effect": "deny", "clarification": true}
+      ]
+    },
+    {
+      "id": "08-sterling-policy", "format": "pdf", "language": "en", "model": true,
+      "lines": ["Treasury staff must have read access to the Settlement share.", "The treasury publishes quarterly procedures."],
+      "expected": [{"row": 1, "quote": "Treasury staff must have read access to the Settlement share.", "family": "resource", "type": "business", "effect": "allow", "clarification": true, "conflict": "settlement-treasury"}]
+    },
+    {
+      "id": "09-sterling-security", "format": "txt", "language": "en", "model": true,
+      "lines": ["Treasury staff must not have read access to the Settlement share."],
+      "expected": [{"row": 1, "quote": "Treasury staff must not have read access to the Settlement share.", "family": "resource", "type": "business", "effect": "deny", "clarification": true, "conflict": "settlement-treasury"}]
+    },
+    {
+      "id": "10-ker-privileges", "format": "txt", "language": "fr",
+      "lines": ["Le support de proximité peut réinitialiser les mots de passe des comptes du personnel uniquement avec validation des RH.", "Les administrateurs disposent actuellement d’un annuaire de contacts."],
+      "expected": [{"row": 1, "quote": "Le support de proximité peut réinitialiser les mots de passe des comptes du personnel uniquement avec validation des RH.", "family": "delegation", "type": "business", "effect": "allow", "clarification": true}]
+    },
+    {
+      "id": "11-tide-endpoints", "format": "docx", "language": "en",
+      "lines": ["The kiosk Group Policy must apply to computers in Terminal-West only.", "Windows workstations may receive a different Group Policy during the workshop."],
+      "expected": [
+        {"row": 1, "quote": "The kiosk Group Policy must apply to computers in Terminal-West only.", "family": "gpo", "type": "business", "clarification": true},
+        {"row": 2, "quote": "Windows workstations may receive a different Group Policy during the workshop.", "family": "gpo", "type": "business", "clarification": true}
+      ]
+    },
+    {
+      "id": "12-prairie-security", "format": "txt", "language": "fr",
+      "lines": ["Dans les agences, la signature SMB est obligatoire.", "Les ordinateurs portables utilisent deux modèles matériels."],
+      "expected": [{"row": 1, "quote": "Dans les agences, la signature SMB est obligatoire.", "family": "security", "type": "business", "clarification": true}]
+    },
+    {
+      "id": "13-boreal-rh", "format": "docx", "language": "fr",
+      "lines": ["À chaque départ confirmé, désactiver le compte utilisateur avant la clôture du dossier.", "Désactivez le compte utilisateur Atelier/AncienTest."],
+      "expected": [
+        {"row": 1, "quote": "À chaque départ confirmé, désactiver le compte utilisateur avant la clôture du dossier.", "family": "lifecycle", "type": "business", "clarification": true},
+        {"row": 2, "quote": "Désactivez le compte utilisateur Atelier/AncienTest.", "family": "user", "type": "object", "target": "user:atelier/ancientest", "clarification": true}
+      ]
+    },
+    {
+      "id": "14-cedar-naming", "format": "txt", "language": "en",
+      "lines": ["Directory owner: Identity Operations", "Create a security group called Receiving in the organizational unit Depot.", "Provision a disabled user account called Rehearsal in Depot."],
+      "expected": [
+        {"row": 2, "quote": "Create a security group called Receiving in the organizational unit Depot.", "family": "group", "type": "object", "target": "group:depot/receiving", "clarification": false},
+        {"row": 3, "quote": "Provision a disabled user account called Rehearsal in Depot.", "family": "user", "type": "object", "target": "user:depot/rehearsal", "clarification": false}
+      ]
+    },
+    {
+      "id": "15-estuaire-acces", "format": "txt", "language": "fr",
+      "lines": ["Après validation RH, retirer l’utilisateur Transit/Essai du groupe Transit/Lecteurs."],
+      "expected": [{"row": 1, "quote": "Après validation RH, retirer l’utilisateur Transit/Essai du groupe Transit/Lecteurs.", "family": "membership", "type": "business", "clarification": true}]
+    },
+    {
+      "id": "16-junction-identity", "format": "txt", "language": "mixed",
+      "lines": ["Create the organizational unit Support.", "Ajouter le groupe Support/N1 au groupe Support/Intervenants.", "The owner for access reviews is still under discussion."],
+      "expected": [
+        {"row": 1, "quote": "Create the organizational unit Support.", "family": "ou", "type": "object", "target": "ou:support", "clarification": true},
+        {"row": 2, "quote": "Ajouter le groupe Support/N1 au groupe Support/Intervenants.", "family": "membership", "type": "membership", "target": "group:support/n1 → group:support/intervenants", "clarification": true}
+      ]
+    },
+    {
+      "id": "17-junction-depot", "format": "txt", "language": "mixed",
+      "lines": ["This note follows 16-junction-identity.txt.", "Créer le groupe Support/Intervenants.", "Create the security group Support/N1."],
+      "expected": [
+        {"row": 2, "quote": "Créer le groupe Support/Intervenants.", "family": "group", "type": "object", "target": "group:support/intervenants", "clarification": true},
+        {"row": 3, "quote": "Create the security group Support/N1.", "family": "group", "type": "object", "target": "group:support/n1", "clarification": true}
+      ]
+    },
+    {
+      "id": "18-pine-greenfield", "format": "pdf", "language": "en",
+      "lines": ["The new forest must contain a distinct domain for the research subsidiary.", "A secondary site should be available if the primary site loses power."],
+      "expected": [
+        {"row": 1, "quote": "The new forest must contain a distinct domain for the research subsidiary.", "family": "architecture", "type": "business", "clarification": true},
+        {"row": 2, "quote": "A secondary site should be available if the primary site loses power.", "family": "architecture", "type": "business", "clarification": true}
+      ]
+    },
+    {
+      "id": "19-meridien-auth", "format": "docx", "language": "fr",
+      "lines": ["La politique de verrouillage des comptes doit couvrir les identités de la paie.", "La MFA est facultative pour le poste de démonstration."],
+      "expected": [
+        {"row": 1, "quote": "La politique de verrouillage des comptes doit couvrir les identités de la paie.", "family": "authentication", "type": "business", "clarification": true},
+        {"row": 2, "quote": "La MFA est facultative pour le poste de démonstration.", "family": "authentication", "type": "business", "clarification": true}
+      ]
+    },
+    {
+      "id": "20-oak-audit", "format": "txt", "language": "en",
+      "lines": ["Keep audit logs for one year after the fiscal close.", "Changes to privileged groups shall be audited."],
+      "expected": [
+        {"row": 1, "quote": "Keep audit logs for one year after the fiscal close.", "family": "audit", "type": "business", "clarification": true},
+        {"row": 2, "quote": "Changes to privileged groups shall be audited.", "family": "audit", "type": "business", "clarification": true}
+      ]
+    }
+  ]
+}

@@ -43,11 +43,20 @@ function SignIn({ done, dark, toggle }: {done: () => void; dark: boolean; toggle
   const [password,setPassword] = useState('')
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
+  const [sso,setSso] = useState(false)
+  useEffect(() => { void request<{sso_available:boolean}>('/api/v1/auth/options').then(options => setSso(options.sso_available)).catch(() => {}) }, [])
   async function signin(e: FormEvent) {
     e.preventDefault();setBusy(true);setError('')
     try { await request('/api/v1/auth/login',json('POST',{organization,username,password}));setPassword('');done() }
     catch (e) { setError(problem(e)) }
     finally { setBusy(false) }
+  }
+  async function signinSso() {
+    setBusy(true);setError('')
+    try {
+      const reply = await request<{authorization_url:string}>('/api/v1/auth/oidc/start',json('POST',{organization}))
+      window.location.assign(reply.authorization_url)
+    } catch (cause) {setError(problem(cause));setBusy(false)}
   }
   return <main className="signin"><div className="signin-brand"><Brand /><button className="icon-button" onClick={toggle} aria-label="Toggle color theme">{dark ? <Sun size={20} /> : <Moon size={20} />}</button></div>
     <div className="signin-content"><section className="signin-story"><div className="signin-orbit"><Network size={40} /></div><h1>Active Directory<br />Intelligence Engine</h1>
@@ -58,6 +67,8 @@ function SignIn({ done, dark, toggle }: {done: () => void; dark: boolean; toggle
         <label>Username<input required autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} /></label>
         <label>Password<input required type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
         {error && <Callout tone="danger">{error}</Callout>}<button className="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        {sso && <button type="button" className="secondary" disabled={busy || !organization.trim()} onClick={() => void signinSso()}>
+          Continue with organization SSO</button>}
       </form></div>
   </main>
 }

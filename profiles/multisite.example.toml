@@ -1,0 +1,38 @@
+root = ".adie"
+origin = "https://adie.example.test"
+secure_cookies = true
+frontend = "web/dist"
+
+[[projects]]
+organization = "example"
+project = "infrastructure"
+
+[[projects.profiles]]
+id = "head-office"
+label = "Head office directory"
+expected_domain = "hq.example.test"
+expected_forest = "hq.example.test"
+approved_endpoints = ["directory01.hq.example.test"]
+interval_seconds = 900
+
+[projects.profiles.endpoint]
+host = "directory01.hq.example.test"
+username = "HQ\\directory-reader"
+credential_ref = "hq-directory-reader"
+auth = "negotiate"
+tls = true
+
+[[projects.profiles]]
+id = "regional-directory"
+label = "Regional child domain"
+expected_domain = "region.hq.example.test"
+expected_forest = "hq.example.test"
+approved_endpoints = ["directory01.region.hq.example.test"]
+interval_seconds = 900
+
+[projects.profiles.endpoint]
+host = "directory01.region.hq.example.test"
+username = "REGION\\directory-reader"
+credential_ref = "regional-directory-reader"
+auth = "negotiate"
+tls = true

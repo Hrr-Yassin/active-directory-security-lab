@@ -10,14 +10,14 @@ export function Compliance({ project, snapshot, controls, show, notify }: {
   const [filter, setFilter] = useState('all')
   const [search, setSearch] = useState('')
   const [detail, setDetail] = useState<Control | null>(null)
-  const [catalogs, setCatalogs] = useState<{name: string}[]>([])
+  const [catalogs, setCatalogs] = useState<{name: string; id: string; version: number}[]>([])
   const [catalog, setCatalog] = useState('')
   const [custom, setCustom] = useState<Control[] | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [history, setHistory] = useState<CompliancePoint[] | null>(null)
   const [historyError, setHistoryError] = useState('')
   useEffect(() => {
-    void request<{name:string}[]>(projectPath(project,'/catalogs')).then(setCatalogs).catch(e => notify(problem(e),'danger'))
+    void request<{name: string; id: string; version: number}[]>(projectPath(project,'/catalogs')).then(setCatalogs).catch(e => notify(problem(e),'danger'))
   }, [project])
   useEffect(() => {
     if (!catalog) { setCustom(null);return }
@@ -36,7 +36,7 @@ export function Compliance({ project, snapshot, controls, show, notify }: {
     return () => { active = false }
   }, [project, catalog, snapshot.profile, snapshot.id, historyOpen])
   const source = custom ?? controls
-  const states = ['COMPLIANT', 'NON_COMPLIANT', 'UNKNOWN', 'NOT_TESTED', 'NOT_APPLICABLE']
+  const states = ['COMPLIANT', 'NON_COMPLIANT', 'APPROVED_EXCEPTION', 'UNKNOWN', 'NOT_TESTED', 'NOT_APPLICABLE']
   const rows = source.filter(item => (filter === 'all' || filter === item.status) && `${item.id} ${item.title}`.toLowerCase().includes(search.toLowerCase()))
   return <div className="stack">
     <div className="tiles compact-tiles">{states.map(status => <button key={status} className="tile" onClick={() => setFilter(filter === status ? 'all' : status)}>
@@ -52,7 +52,7 @@ export function Compliance({ project, snapshot, controls, show, notify }: {
     </Panel>
     <Panel title="Baseline controls" caption={`Snapshot v${snapshot.version} · ${source.length} control definitions`}
       action={<select aria-label="Baseline catalog" value={catalog} onChange={e => setCatalog(e.target.value)}><option value="">ADIE core baseline</option>
-        {catalogs.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}>
+        {catalogs.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}</select>}>
       <div className="table-toolbar"><label className="search"><Search size={17} /><input value={search} placeholder="Search control IDs or titles" onChange={e => setSearch(e.target.value)} /></label>
         <select aria-label="Control state" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All states</option>
           {states.map(item => <option key={item} value={item}>{human(item)}</option>)}</select></div>
@@ -189,9 +189,18 @@ export function Settings({ profile, session, project, capable, notify }: {
   const [provider, setProvider] = useState<ProviderStatus | null>(null)
   const [consent, setConsent] = useState(false)
   const [probing, setProbing] = useState(false)
+  const [runtime, setRuntime] = useState<{
+    worker: string; database: { engine: string; journal: string }; task_counts: Record<string, number>;
+    recent_delivery: Record<string, number>; recovery: Record<string, { status: string; at: string }>;
+  } | null>(null)
+  const [runtimeError, setRuntimeError] = useState('')
   useEffect(() => {
     setProvider(null)
     setConsent(false)
+    setRuntime(null)
+    setRuntimeError('')
+    void request<NonNullable<typeof runtime>>(projectPath(project, '/operations/status')).then(setRuntime)
+      .catch(error => setRuntimeError(problem(error)))
     if (capable('assistant')) {
       void request<ProviderStatus>(projectPath(project, '/inference/status')).then(setProvider)
         .catch(error => notify(problem(error), 'danger'))
@@ -214,7 +223,8 @@ export function Settings({ profile, session, project, capable, notify }: {
   return <div className="stack"><div className="columns">
     <Panel title="Infrastructure profile" caption="Managed by the service operator"><div className="panel-body">
       {profile ? <dl className="facts"><dt>Profile</dt><dd>{profile.label}</dd><dt>Domain</dt><dd>{profile.domain}</dd>
-        <dt>Managed write scope</dt><dd>{profile.scope ?? 'No write scope configured'}</dd><dt>Execution connector</dt><dd>{profile.execution ? 'Certificate-validated LDAPS' : 'Unavailable'}</dd>
+        <dt>Managed write scope</dt><dd>{profile.scope ?? 'No write scope configured'}</dd><dt>Execution connector</dt><dd>{profile.connectors.join(', ') || 'Unavailable'}</dd>
+        <dt>Enrolled Windows controls</dt><dd>{profile.windows_controls.length || 'None'}</dd>
         <dt>Drift interval</dt><dd>{profile.poll_seconds ? `${profile.poll_seconds} seconds` : 'Manual discovery'}</dd></dl> :
         <Empty title="No profile configured" detail="Load an approved infrastructure profile in the service configuration." />}
     </div></Panel>
@@ -223,12 +233,24 @@ export function Settings({ profile, session, project, capable, notify }: {
       <div className="inline-actions"><Badge value="Scoped sessions" /><Badge value="Independent approvals" /></div>
       <Callout>External event and evidence routes require integration permissions.</Callout>
     </div></Panel></div>
+    <Panel title="Operations evidence" caption="Current worker, project task history and workspace recovery">
+      {runtime ? <div className="panel-body"><dl className="facts">
+        <dt>Worker</dt><dd><Badge value={runtime.worker} /></dd>
+        <dt>Database</dt><dd>{runtime.database.engine} · {runtime.database.journal.toUpperCase()}</dd>
+        <dt>Queued tasks</dt><dd>{runtime.task_counts.QUEUED ?? 0}</dd>
+        <dt>Unknown task outcomes</dt><dd>{runtime.task_counts.UNKNOWN ?? 0}</dd>
+        <dt>Last backup</dt><dd>{runtime.recovery.backup ? date(runtime.recovery.backup.at) : 'No recorded workspace backup'}</dd>
+        <dt>Last restore</dt><dd>{runtime.recovery.restore ? date(runtime.recovery.restore.at) : 'No recorded workspace restore'}</dd>
+        <dt>Recent delivery receipts</dt><dd>{runtime.recent_delivery.accepted ?? 0} accepted · {runtime.recent_delivery.failed ?? 0} failed</dd>
+      </dl></div> : runtimeError ? <Callout tone="danger">{runtimeError}</Callout> : <Wait label="Loading operations evidence" />}
+    </Panel>
     {capable('assistant') && <Panel title="Model provider" caption="Requirement suggestions and provider usage">
       {provider?.configured ? <div className="panel-body stack compact">
         <dl className="facts"><dt>Provider</dt><dd>{provider.provider} · {provider.model}</dd>
           <dt>Mode</dt><dd>{human(provider.mode)}</dd><dt>Tokens today</dt><dd>{provider.usage.tokens} / {provider.daily_tokens}</dd>
           <dt>Cost today</dt><dd>${(provider.usage.cost_micros / 1_000_000).toFixed(4)} USD</dd>
-          <dt>Attempts</dt><dd>{provider.usage.attempts} · {provider.usage.estimated_attempts} estimated</dd></dl>
+          <dt>Attempts</dt><dd>{provider.usage.attempts} · {provider.usage.completed} completed · {provider.usage.estimated_attempts} estimated</dd>
+          <dt>Provider time</dt><dd>{(provider.usage.duration_ms / 1000).toFixed(2)} seconds</dd></dl>
         <div className="inline-actions">
           {provider.mode === 'remote' && <label className="check"><input type="checkbox" checked={consent}
             onChange={e => setConsent(e.target.checked)} /> I approve checking the remote provider.</label>}

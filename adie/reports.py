@@ -11,17 +11,18 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
-from .compliance import evaluate
+from .access import acl_graph
+from .compliance import ControlException, evaluate
 from .models import DesiredState, Snapshot
 from .planning import compare
-from .twin import access_links
 
 PUBLIC_SECTIONS = {"forest", "domain", "controller", "ou", "user", "computer", "group", "gpo", "membership", "resource"}
 
 
 def report_data(snapshot: Snapshot, public: bool, desired: DesiredState | None = None, scope: str | None = None,
-                *, execution: list | None = None, audit: list | None = None, plans: list | None = None) -> dict:
-    posture = evaluate(snapshot)
+                *, execution: list | None = None, audit: list | None = None, plans: list | None = None,
+                exceptions: list[ControlException] | None = None) -> dict:
+    posture = evaluate(snapshot, exceptions=exceptions)
     report = {
         "schema_version": 1, "title": "Active Directory architecture and posture",
         "mode": snapshot.mode, "captured_at": snapshot.collected_at.isoformat(),
@@ -50,9 +51,12 @@ def report_data(snapshot: Snapshot, public: bool, desired: DesiredState | None =
             item.model_dump(mode="json") for item in snapshot.entities
         ]
         report["directory_relationships"] = [edge.model_dump(mode="json") for edge in snapshot.relationships]
-        configured, unresolved = access_links(snapshot)
-        report["configured_access_links"] = [edge.model_dump(mode="json") for edge in configured]
-        report["unmapped_access_entries"] = unresolved
+        graph = acl_graph(snapshot)
+        report["configured_access_links"] = [edge.model_dump(mode="json") for edge in graph["relationships"]]
+        report["resolved_access_principals"] = [principal.model_dump(mode="json") for principal in graph["principals"]]
+        report["acl_resolution"] = graph["acl_resolution"]
+        report["unmapped_access_entries"] = graph["unmapped_acl_entries"]
+        report["desired_state"] = desired.model_dump(mode="json") if desired else None
         report["native_measurements"] = {key: item.values for key, item in snapshot.sections.items()}
         report["execution_history"] = execution or []
         report["transformation_plans"] = plans or []
@@ -75,7 +79,7 @@ def _outline(data: dict) -> list[tuple[str, list[tuple[str, str]]]]:
         ]))
     if "topology_and_access" in data:
         entities = data["topology_and_access"]
-        names = {item["id"]: item["name"] for item in entities}
+        names = {item["id"]: item["name"] for item in [*entities, *data["resolved_access_principals"]]}
         series.extend([
             ("Directory objects", [(item["kind"] + " · " + item["name"], item["dn"] or "") for item in entities]),
             ("Observed group membership", [(names[edge["source_id"]], names[edge["target_id"]] + " · " + edge["evidence_id"])
@@ -86,15 +90,20 @@ def _outline(data: dict) -> list[tuple[str, list[tuple[str, str]]]]:
             ] + [(names[edge["source_id"]], names[edge["target_id"]] + " · " + edge["evidence_id"])
                  for edge in data["directory_relationships"] if edge["kind"] == "linked_policy"]),
             ("Configured resource access and delegation", [
-                (names[edge["source_id"]] + " → " + names[edge["target_id"]],
+                (names.get(edge["source_id"], edge["source_id"]) + " → " + names.get(edge["target_id"], edge["target_id"]),
                  edge["kind"].replace("_", " ") + " · " +
                  ", ".join(str(edge["attributes"][key]) for key in ("access", "rights", "permission") if key in edge["attributes"]) +
                  " · " + edge["evidence_id"])
                 for edge in data["configured_access_links"]
             ] + [("Unmapped entries", str(data["unmapped_access_entries"]))]),
+            ("Requirement traceability", [
+                (item["requirement_id"], f"{item['trace']['source']['reference']} · {item['trace']['owner']} · {item['trace']['reviewer']}")
+                for item in (data["desired_state"] or {}).get("requirements", []) if item["trace"]
+            ]),
             ("Transformation plans", [
                 (operation["kind"] + " · " + operation["target"]["path"],
-                 operation["requirement_id"] + " · " + json.dumps(operation["before"], ensure_ascii=False) +
+                 operation["requirement_id"] + " · " + json.dumps(
+                     operation["before"]["value"] if operation["kind"] == "windows_control" else operation["before"], ensure_ascii=False) +
                  " → " + json.dumps(operation["after"], ensure_ascii=False))
                 for plan in data["transformation_plans"] for operation in plan["operations"]
             ]),

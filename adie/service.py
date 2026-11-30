@@ -1,16 +1,18 @@
 import json
 from collections import Counter
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 
 from .auth import CAPABILITIES
-from .compliance import evaluate
+from .compliance import ControlException, evaluate
 from .discovery import discover, invoke, ConnectorError
 from .execution import approval_error, apply, rollback
 from .ldap_directory import DirectoryError, GROUP_GLOBAL_SECURITY, LdapDirectory, open_ldap
-from .models import Approval, AssertionIntent, DesiredState, Plan, Receipt, Snapshot, utcnow
+from .models import Approval, AssertionIntent, DesiredState, Operation, Plan, Receipt, Snapshot, WindowsOperation, WindowsState, utcnow
 from .planning import compare, compare_snapshots, digest, managed_dn
 from .settings import Profile, Settings
 from .storage import Binding, Store
+from .windows_controls import WindowsDirectory
 
 
 def latest_native(store: Store, conn, binding: Binding, profile: str) -> Snapshot | None:
@@ -26,7 +28,8 @@ def current_desired(store: Store, conn, binding: Binding, profile: str) -> Desir
 
 
 def configuration_digest(profile: Profile) -> str:
-    return digest(profile.model_dump(mode="json"))
+    exclude = {"windows_controls", "windows_execution"} if not (profile.windows_controls or profile.windows_execution) else set()
+    return digest(profile.model_dump(mode="json", exclude=exclude))
 
 
 def record_snapshot(store: Store, conn, binding: Binding, snapshot: Snapshot, profile: Profile | None,
@@ -41,17 +44,42 @@ def record_snapshot(store: Store, conn, binding: Binding, snapshot: Snapshot, pr
                  if finding.status in ("DIFFERENT", "MISSING")] if desired and profile else []
     change = compare_snapshots(previous, saved) if previous and previous.domain == saved.domain else []
     substantive = [entry for entry in change if entry["change"] != "VISIBILITY_CHANGED"]
-    if substantive or unaligned:
+    previous_state = {}
+    try:
+        previous_state = store.get(conn, binding, "monitor_state", saved.profile)
+    except KeyError:
+        pass
+    gap_signature = digest([
+        {key: item[key] for key in ("requirement_id", "status", "expected", "observed")}
+        for item in sorted(unaligned, key=lambda entry: entry["requirement_id"])
+    ])
+    if substantive or (unaligned and gap_signature != previous_state.get("gap_signature")):
+        change_keys = [
+            {"object": entry["object"], "kind": entry["change"], "fields": entry["fields"]} for entry in substantive
+        ]
         value = {"id": saved.id, "snapshot_id": saved.id, "previous_snapshot_id": previous.id if previous else None,
                  "at": saved.collected_at.isoformat(), "profile": saved.profile, "changes": change, "requirements": unaligned,
-                 "severity": "high" if any("member_of" in x["fields"] for x in substantive) else "medium",
+                 "fingerprint": digest([saved.profile, change_keys, gap_signature]),
+                 "severity": "high" if any(
+                     x["object"].startswith(("native.", "gpo:", "smb:")) or
+                     set(x["fields"]).intersection({"member_of", "ntfs_acl", "share_access", "linked_policy", "permissions"})
+                     for x in substantive
+                 ) else "medium",
                  "recommendation": "Review recorded evidence and requirements. Compile an approved plan for supported fixes."}
         store.put(conn, binding, "drift", saved.id, value, tag=saved.profile)
         store.audit(conn, binding, actor, "drift.detected", saved.id,
                     {"differences": len(substantive), "requirement_gaps": len(unaligned)})
-    failures = [control.id for control in evaluate(saved) if control.status == "NON_COMPLIANT"]
-    if failures:
+    exceptions = [ControlException.model_validate(item) for item in
+                  store.list(conn, binding, "control_exception", tag=saved.profile, limit=-1)]
+    failures = sorted(control.id for control in evaluate(saved, exceptions=exceptions) if control.status == "NON_COMPLIANT")
+    if failures and failures != previous_state.get("failures"):
         store.audit(conn, binding, actor, "compliance.failed", saved.id, {"controls": failures})
+    state = {"gap_signature": gap_signature, "failures": failures}
+    if previous_state:
+        if state != previous_state:
+            store.update(conn, binding, "monitor_state", saved.profile, state)
+    else:
+        store.put(conn, binding, "monitor_state", saved.profile, state)
     return saved
 
 
@@ -86,6 +114,8 @@ def independent_checks(store: Store, settings: Settings, profile: Profile, conn,
     by_op = {receipt.operation_id: receipt for receipt in receipts}
     targets = {}
     for op in plan.operations:
+        if isinstance(op, WindowsOperation):
+            continue
         if op.id not in by_op:
             continue
         if by_op[op.id].status in ("VERIFIED", "ROLLED_BACK"):
@@ -94,11 +124,13 @@ def independent_checks(store: Store, settings: Settings, profile: Profile, conn,
 
     proof = invoke(settings, profile.endpoint, "measure", {
         "expected_domain": profile.expected_domain, "targets": list(targets.values()), "inventory": False,
-    })
-    raw = {item["dn"].casefold(): item for item in proof["targets"]}
+    }) if targets else None
+    raw = {item["dn"].casefold(): item for item in proof["targets"]} if proof else {}
     out = []
     removed = {op.target.key for op in plan.operations if op.kind == "create" and op.id in by_op} if task["kind"] == "rollback" else set()
     for op in plan.operations:
+        if isinstance(op, WindowsOperation):
+            continue
         if op.id not in by_op or by_op[op.id].status not in ("VERIFIED", "ROLLED_BACK"):
             continue
         receipt = by_op[op.id]
@@ -129,8 +161,24 @@ def independent_checks(store: Store, settings: Settings, profile: Profile, conn,
         ) and value == expected)
         out.append({"operation_id": op.id, "status": "VERIFIED" if observed else "MISMATCH",
                     "evidence_id": f"{task['id']}/independent/{op.id}"})
-    return {"source": proof["source"], "collected_at": proof["captured_at"], "method": "Windows DirectorySearcher",
-            "checks": out}
+    methods = ["Windows DirectorySearcher"] if proof else []
+    native = [op for op in plan.operations if isinstance(op, WindowsOperation) and op.id in by_op
+              and by_op[op.id].status in {"VERIFIED", "ROLLED_BACK"}]
+    control_measures = None
+    if native:
+        control_measures = WindowsDirectory(settings, profile, plan.scope_id).read(native)
+        measured = {item.id: item.state for item in control_measures.controls}
+        methods.append("Enrolled Windows control read")
+        for op in native:
+            expected = WindowsState.model_validate(by_op[op.id].observed)
+            current = measured.get(op.control.id)
+            out.append({
+                "operation_id": op.id, "status": "VERIFIED" if current == expected else "MISMATCH",
+                "evidence_id": f"{task['id']}/independent/{op.id}", "method": "Separate Windows reader session",
+            })
+    source = proof["source"] if proof else control_measures.source if control_measures else profile.endpoint.host
+    collected = proof["captured_at"] if proof else control_measures.captured_at.isoformat() if control_measures else utcnow().isoformat()
+    return {"source": source, "collected_at": collected, "method": " and ".join(methods), "checks": out}
 
 
 def run_task(store: Store, settings: Settings, task: dict):
@@ -177,7 +225,8 @@ def run_task(store: Store, settings: Settings, task: dict):
         """, (*binding, plan.id)).fetchone()
         old = [Receipt.model_validate(item) for item in store.receipts(conn, previous["id"])] if previous else []
     if (
-        not profile.execution or profile.scope_dn.casefold() != plan.scope_dn.casefold() or snapshot.mode != "native"
+        not profile.enabled_for(plan.operations) or not profile.scope_dn or profile.scope_dn.casefold() != plan.scope_dn.casefold()
+        or snapshot.mode != "native"
         or plan.configuration_digest != configuration_digest(profile)
         or (action == "apply" and (desired is None or desired.id != plan.desired_id))
         or task["actor"] != plan.requested_by
@@ -215,13 +264,18 @@ def run_task(store: Store, settings: Settings, task: dict):
                 and store.start_operation(task["id"], operation.id))
 
     try:
-        with open_ldap(profile.execution, settings) as connection:
-            directory = LdapDirectory(connection, plan.scope_dn)
+        with ExitStack() as stack:
+            directory = windows = None
+            if any(isinstance(operation, Operation) for operation in plan.operations):
+                connection = stack.enter_context(open_ldap(profile.execution, settings))
+                directory = LdapDirectory(connection, plan.scope_dn)
+            if any(isinstance(operation, WindowsOperation) for operation in plan.operations):
+                windows = WindowsDirectory(settings, profile, plan.scope_id)
             if action == "apply":
-                status, reason = apply(directory, plan, approval, task["id"], journal, before_write)
+                status, reason = apply(directory, plan, approval, task["id"], journal, before_write, windows=windows)
             else:
-                status, reason = rollback(directory, plan, approval, old, task["id"], journal, before_write)
-    except DirectoryError as exc:
+                status, reason = rollback(directory, plan, approval, old, task["id"], journal, before_write, windows=windows)
+    except (DirectoryError, ConnectorError) as exc:
         with store.db() as conn:
             touched = store.task(conn, binding, task["id"])["active_operation"]
         finish("UNKNOWN" if touched else "DENIED", exc.code)
@@ -234,7 +288,7 @@ def run_task(store: Store, settings: Settings, task: dict):
                 proof = independent_checks(store, settings, profile, conn, task, plan)
             if any(item["status"] != "VERIFIED" for item in proof["checks"]):
                 status, reason = "UNKNOWN", "INDEPENDENT_VERIFICATION_MISMATCH"
-        except (ConnectorError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+        except (ConnectorError, DirectoryError, ValueError, KeyError, IndexError, AttributeError, TypeError):
             proof = {"checks": [], "status": "UNAVAILABLE", "method": "Windows DirectorySearcher"}
             status, reason = "PARTIAL", "INDEPENDENT_VERIFICATION_UNAVAILABLE"
     finish(status, reason, proof=proof)

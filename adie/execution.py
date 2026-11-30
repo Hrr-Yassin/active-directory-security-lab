@@ -1,8 +1,9 @@
 from collections.abc import Callable
 
 from .ldap_directory import Directory, DirectoryError, DirectoryObject
-from .models import Approval, Operation, Plan, Receipt, utcnow
+from .models import Approval, Operation, Plan, PlanOperation, Receipt, WindowsOperation, WindowsState, utcnow
 from .planning import managed_dn, plan_digest
+from .windows_controls import WindowsDirectory
 
 
 def approval_error(plan: Plan, approval: Approval, action: str) -> str | None:
@@ -49,11 +50,23 @@ def inspect(directory: Directory, operation: Operation, scope_dn: str, created: 
     return directory.member_present(dn, member_dn), obj, member
 
 
-def validate_preflight(directory: Directory, plan: Plan) -> None:
+def validate_preflight(directory: Directory | None, plan: Plan, windows: WindowsDirectory | None = None) -> None:
+    native = [operation for operation in plan.operations if isinstance(operation, WindowsOperation)]
+    if native:
+        if windows is None:
+            raise DirectoryError("WINDOWS_WRITER_UNAVAILABLE")
+        observed = {item.id: item.state for item in windows.read(native).controls}
+        if any(observed.get(op.control.id) != op.before for op in native):
+            raise DirectoryError("WINDOWS_LIVE_PRECONDITION_CHANGED")
+    operations = [operation for operation in plan.operations if isinstance(operation, Operation)]
+    if not operations:
+        return
+    if directory is None:
+        raise DirectoryError("LDAP_WRITER_UNAVAILABLE")
     directory.check_scope(plan.scope_dn, plan.scope_id)
-    pending = {operation.target.key for operation in plan.operations if operation.kind == "create"}
+    pending = {operation.target.key for operation in operations if operation.kind == "create"}
     only_pending = set()
-    for operation in plan.operations:
+    for operation in operations:
         dn = managed_dn(operation.target, plan.scope_dn)
         if operation.kind == "create":
             if directory.read(dn) is not None:
@@ -74,7 +87,7 @@ def validate_preflight(directory: Directory, plan: Plan) -> None:
                 raise DirectoryError("LIVE_PRECONDITION_CHANGED")
 
 
-def _receipt(run: str, operation: Operation, status, *, code=None, observed=None, obj=None, member=None, prior=None) -> Receipt:
+def _receipt(run: str, operation: PlanOperation, status, *, code=None, observed=None, obj=None, member=None, prior=None) -> Receipt:
     return Receipt(
         operation_id=operation.id, status=status, evidence_id=f"{run}/{operation.id}",
         object_id=obj.guid if obj else None, member_id=member.guid if member else None,
@@ -83,14 +96,22 @@ def _receipt(run: str, operation: Operation, status, *, code=None, observed=None
     )
 
 
+def _windows_receipt(run: str, operation: WindowsOperation, state: WindowsState, status) -> Receipt:
+    return Receipt(
+        operation_id=operation.id, status=status, evidence_id=f"{run}/{operation.id}", object_id=state.identity,
+        observed=state.model_dump(mode="json"), revision=state.revision,
+    )
+
+
 def apply(
-    directory: Directory, plan: Plan, approval: Approval, run: str,
-    journal: Callable[[Receipt], None], before_write: Callable[[Operation], bool],
+    directory: Directory | None, plan: Plan, approval: Approval, run: str,
+    journal: Callable[[Receipt], None], before_write: Callable[[PlanOperation], bool],
+    *, windows: WindowsDirectory | None = None,
 ) -> tuple[str, str | None]:
     if code := approval_error(plan, approval, "apply"):
         return "DENIED", code
     try:
-        validate_preflight(directory, plan)
+        validate_preflight(directory, plan, windows)
     except DirectoryError as exc:
         return "DENIED", exc.code
 
@@ -104,9 +125,14 @@ def apply(
 
         invoked = False
         try:
-            directory.check_scope(plan.scope_dn, plan.scope_id)
             if not set(operation.dependencies).issubset(succeeded):
                 raise DirectoryError("DEPENDENCY_NOT_APPLIED")
+            if isinstance(operation, WindowsOperation):
+                state = windows.write(operation, operation.before, operation.after, approval.expires_at)
+                journal(_windows_receipt(run, operation, state, "VERIFIED"))
+                succeeded.add(operation.id)
+                continue
+            directory.check_scope(plan.scope_dn, plan.scope_id)
             value, obj, _ = inspect(directory, operation, plan.scope_dn, created)
             if value != operation.before:
                 raise DirectoryError("LIVE_PRECONDITION_CHANGED")
@@ -132,15 +158,18 @@ def apply(
         except DirectoryError as exc:
             # A server refusal with a numeric LDAP result is conclusive. A timeout
             # or lost response after sending a change requires independent reconciliation.
-            uncertain = invoked and not (exc.code.startswith("LDAP_") and exc.code[5:].isdigit())
+            uncertain = exc.code.startswith("WINDOWS_OUTCOME_UNKNOWN_") or (
+                invoked and not (exc.code.startswith("LDAP_") and exc.code[5:].isdigit())
+            )
             journal(_receipt(run, operation, "UNKNOWN" if uncertain else "FAILED", code=exc.code))
             return ("UNKNOWN" if uncertain else "PARTIAL" if succeeded else "FAILED"), exc.code
     return "COMPLETED", None
 
 
 def rollback(
-    directory: Directory, plan: Plan, approval: Approval, original: list[Receipt], run: str,
-    journal: Callable[[Receipt], None], before_write: Callable[[Operation], bool],
+    directory: Directory | None, plan: Plan, approval: Approval, original: list[Receipt], run: str,
+    journal: Callable[[Receipt], None], before_write: Callable[[PlanOperation], bool],
+    *, windows: WindowsDirectory | None = None,
 ) -> tuple[str, str | None]:
     if code := approval_error(plan, approval, "rollback"):
         return "DENIED", code
@@ -165,6 +194,24 @@ def rollback(
             return ("PARTIAL" if reversed_count else "DENIED"), code
         invoked = False
         try:
+            if isinstance(operation, WindowsOperation):
+                if windows is None:
+                    raise DirectoryError("WINDOWS_WRITER_UNAVAILABLE")
+                try:
+                    expected = WindowsState.model_validate(prior.observed)
+                except ValueError as exc:
+                    raise DirectoryError("ROLLBACK_PRECONDITION_CHANGED") from exc
+                if (expected.identity != operation.before.identity or expected.unrelated != operation.before.unrelated
+                    or expected.revision != prior.revision or expected.value != operation.after):
+                    raise DirectoryError("ROLLBACK_PRECONDITION_CHANGED")
+                state = windows.write(operation, expected, operation.before.value, approval.expires_at)
+                if state.revision != operation.before.revision:
+                    raise DirectoryError("WINDOWS_OUTCOME_UNKNOWN_RESTORATION")
+                journal(_windows_receipt(run, operation, state, "ROLLED_BACK"))
+                reversed_count += 1
+                continue
+            if directory is None:
+                raise DirectoryError("LDAP_WRITER_UNAVAILABLE")
             directory.check_scope(plan.scope_dn, plan.scope_id)
             value, obj, member = inspect(directory, operation, plan.scope_dn, created)
             if not obj or obj.guid != prior.object_id or value != operation.after:
@@ -197,7 +244,9 @@ def rollback(
             reversed_count += 1
         except DirectoryError as exc:
             denied = exc.code.startswith(("ROLLBACK_REVISION", "ROLLBACK_OBJECT", "ROLLBACK_PRECONDITION", "ROLLBACK_MEMBER", "ROLLBACK_FLAGS"))
-            uncertain = invoked and not denied and not (exc.code.startswith("LDAP_") and exc.code[5:].isdigit())
+            uncertain = exc.code.startswith("WINDOWS_OUTCOME_UNKNOWN_") or (
+                invoked and not denied and not (exc.code.startswith("LDAP_") and exc.code[5:].isdigit())
+            )
             journal(_receipt(run, operation, "UNKNOWN" if uncertain else "FAILED", code=exc.code))
             return ("UNKNOWN" if uncertain else "PARTIAL" if reversed_count else "DENIED"), exc.code
     return "ROLLED_BACK", None

@@ -1,4 +1,5 @@
 import fcntl
+import json
 import logging
 import os
 import sqlite3
@@ -13,24 +14,31 @@ from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 import yaml
+import httpx
+import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .access import calculate
 from .analysis import answer, lifecycle
 from .auth import Actor, CAPABILITIES
-from .compliance import Control, evaluate
+from .compliance import Control, ControlException, ExceptionRequest, built_in_controls, control_digest, evaluate
 from .discovery import RawEndpoint, append_endpoint
 from .documents import (
-    Document, MAX_UPLOAD, Requirement, Review, SECRET_PATTERN, build_items, extract, review_requirement, validate_upload,
+    Document, InterpretationProposal, MAX_UPLOAD, Requirement, Review, SECRET_PATTERN, build_items, dependencies,
+    extract, review_requirement, validate_upload,
 )
 from .execution import approval_error
+from .greenfield import GreenfieldDesign, design_plan
 from .inference import InferenceError, propose, provider_for
-from .integrations import Exchange, ExchangeItem, ExternalExchange, sanitized_events
-from .models import Approval, Contract, Description, DesiredState, Key, Plan, Snapshot, utcnow
+from .integrations import EventReceiptRequest, Exchange, ExchangeItem, ExternalExchange, read_aria_findings, sanitized_events
+from .knowledge import LinkReview, enforce_publication, make_link, project_knowledge
+from .models import Approval, BusinessIntent, Contract, Description, DesiredState, Key, Plan, Snapshot, SourceSpan, utcnow
+from . import oidc
 from .planning import compare, compare_desired_states, compare_snapshots, compile_plan, digest, simulate
 from .reports import render, report_data
 from .service import configuration_digest, current_desired, latest_native, record_snapshot, run_task, schedule, workspace
@@ -39,6 +47,8 @@ from .storage import Binding, Store, matches, password_hash, token_hash
 from .twin import graph_context
 
 COOKIE = "adie_session"
+OIDC_COOKIE = "adie_oidc"
+OIDC_CALLBACK = "/api/v1/auth/oidc/callback"
 TTL = 8 * 3600
 LOG = logging.getLogger("adie")
 
@@ -47,6 +57,10 @@ class SignIn(Contract):
     organization: Key
     username: Key
     password: str = Field(min_length=1, max_length=512)
+
+
+class SsoRequest(Contract):
+    organization: Key
 
 
 class Publish(Contract):
@@ -75,6 +89,7 @@ class Question(Contract):
 class Catalog(Contract):
     name: Key
     controls: list[Control] = Field(min_length=1, max_length=100)
+    version: int = Field(default=1, ge=1)
 
 
 class ExcerptApproval(Contract):
@@ -125,6 +140,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             stop.clear()
             worker = threading.Thread(target=process, name="adie-worker", daemon=True)
             worker.start()
+            _app.state.worker_thread = worker
             try:
                 yield
             finally:
@@ -135,7 +151,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                     # stops. The next process will reconcile the durable task.
                     worker.join()
 
-    app = FastAPI(title="Active Directory Intelligence Engine", version="1.0", lifespan=lifespan,
+    app = FastAPI(title="Active Directory Intelligence Engine", version="3.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list({
@@ -241,10 +257,54 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         valid = matches(payload.password, known or fake_password)
         if not known or not valid:
             raise HTTPException(401, "Credentials could not be verified")
+        issue_login(request, response, organization, username)
+        return {"ok": True}
+
+    def issue_login(request: Request, response: Response, organization: str, username: str):
+        if current_cookie := request.cookies.get(COOKIE):
+            store.revoke_session(current_cookie[:100])
         token = store.issue_session(organization, username, TTL)
         response.set_cookie(COOKIE, token, max_age=TTL, httponly=True, secure=cfg.secure_cookies,
                             samesite="strict", path="/")
-        return {"ok": True}
+
+    @app.get("/api/v1/auth/options")
+    def auth_options():
+        return {"sso_available": bool(cfg.oidc)}
+
+    @app.post("/api/v1/auth/oidc/start")
+    def sso_start(payload: SsoRequest, request: Request, response: Response):
+        peer = request.client.host if request.client else "unknown"
+        if not store.quota("oidc-ip:" + peer, 30, 600):
+            raise HTTPException(429, "Too many identity provider sign-in attempts")
+        organization = payload.organization.casefold()
+        provider = next((item for item in cfg.oidc if item.organization == organization), None)
+        if not provider:
+            raise HTTPException(404, "Identity provider sign-in is unavailable")
+        authorization, browser = oidc.start(store, provider, cfg.origin + OIDC_CALLBACK)
+        response.set_cookie(OIDC_COOKIE, browser, max_age=oidc.FLOW_TTL, httponly=True, secure=cfg.secure_cookies,
+                            samesite="lax", path=OIDC_CALLBACK)
+        return {"authorization_url": authorization}
+
+    @app.get(OIDC_CALLBACK)
+    def sso_callback(request: Request, state: Annotated[str, Query(max_length=100)],
+                     code: Annotated[str, Query(max_length=2048)]):
+        try:
+            flow = oidc.consume(store, state, request.cookies.get(OIDC_COOKIE, ""))
+            provider = next(item for item in cfg.oidc if item.organization == flow["organization"])
+            username = oidc.identity(cfg, provider, flow, code, cfg.origin + OIDC_CALLBACK)
+            grants = store.permissions(provider.organization, username)
+            if not grants:
+                raise ValueError("Identity has no enrolled project access")
+        except (ValueError, KeyError, TypeError, StopIteration, OSError, httpx.HTTPError, jwt.PyJWTError):
+            response = JSONResponse({"detail": "Identity provider sign-in could not be verified"}, status_code=401)
+        else:
+            response = RedirectResponse(cfg.origin + "/", status_code=303)
+            issue_login(request, response, provider.organization, username)
+            with store.db(write=True) as conn:
+                for project in grants:
+                    store.audit(conn, Binding(provider.organization, project), username, "principal.oidc_signed_in", None)
+        response.delete_cookie(OIDC_COOKIE, path=OIDC_CALLBACK, httponly=True, secure=cfg.secure_cookies, samesite="lax")
+        return response
 
     @app.post("/api/v1/auth/logout")
     def signout(request: Request, response: Response):
@@ -257,6 +317,25 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
     def locate(response: Response, current: Actor, collection: str, record_id: str) -> None:
         response.headers["Location"] = f"/api/v1/projects/{current.binding.project}/{collection}/{record_id}"
 
+    def profile_descriptions(profiles):
+        return [{
+            "id": p.id, "label": p.label, "domain": p.expected_domain, "scope": p.scope_dn,
+            "execution": bool(p.execution or p.windows_execution),
+            "connectors": [name for name, configured in (
+                ("Certificate-validated LDAPS", p.execution), ("Scoped Windows controls", p.windows_execution),
+            ) if configured],
+            "windows_controls": [
+                {"id": item.id, "family": item.target.kind,
+                 "values": [value for value in (None, False, True, 0, 1, 2) if item.allows(value)]}
+                for item in p.windows_controls
+            ],
+            "poll_seconds": p.interval_seconds,
+        } for p in profiles]
+
+    @app.get(prefix + "/profiles")
+    def get_profiles(current: Actor = Depends(require("read"))):
+        return profile_descriptions(cfg.profile_map(*current.binding).values())
+
     @app.get(prefix + "/workspace")
     def get_workspace(profile: str | None = None, known_snapshot: str | None = None,
                       current: Actor = Depends(require("read"))):
@@ -264,10 +343,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         chosen = profile_for(current, profile) if profile else next(iter(profiles.values()), None)
         with store.db() as conn:
             core = workspace(store, conn, current.binding, chosen, known_snapshot)
-        return core | {"active_profile": chosen.id if chosen else None,
-                       "profiles": [{"id": p.id, "label": p.label, "domain": p.expected_domain,
-                                     "scope": p.scope_dn, "execution": bool(p.execution),
-                                     "poll_seconds": p.interval_seconds} for p in profiles.values()]}
+        return core | {"active_profile": chosen.id if chosen else None, "profiles": profile_descriptions(profiles.values())}
 
     @app.post(prefix + "/profiles/{profile}/discover", status_code=202)
     def start_discovery(profile: str, response: Response, current: Actor = Depends(require("discover"))):
@@ -292,7 +368,8 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db() as conn:
             snapshot = snapshot_for(conn, current, snapshot_id)
             selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", catalog)) if catalog else None
-        return evaluate(snapshot, selected.controls if selected else None)
+            exceptions = control_exceptions(conn, current, snapshot.profile)
+        return evaluate(snapshot, selected.controls if selected else None, exceptions=exceptions)
 
     @app.get(prefix + "/snapshots/{snapshot_id}/graph-context")
     def get_graph_context(snapshot_id: str, current: Actor = Depends(require("read"))):
@@ -302,33 +379,72 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             desired = current_desired(store, conn, current.binding, profile.id)
         return graph_context(snapshot, desired, profile.scope_dn)
 
+    @app.get(prefix + "/snapshots/{snapshot_id}/access")
+    def evaluate_access(snapshot_id: str, principal_id: str, resource_id: str, operation: Literal["list", "create"] = "list",
+                        current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            snapshot = snapshot_for(conn, current, snapshot_id)
+        return calculate(snapshot, principal_id, resource_id, operation)
+
+    def control_exceptions(conn, current: Actor, profile: str):
+        return [ControlException.model_validate(item) for item in
+                store.list(conn, current.binding, "control_exception", tag=profile, limit=-1)]
+
     @app.get(prefix + "/profiles/{profile}/compliance-history")
     def compliance_history(profile: str, catalog: str | None = None, current: Actor = Depends(require("read"))):
         chosen = profile_for(current, profile)
         with store.db() as conn:
             known = store.list(conn, current.binding, "snapshot", tag=chosen.id, limit=12)
             selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", catalog)) if catalog else None
+            exceptions = control_exceptions(conn, current, chosen.id)
         snapshots = [Snapshot.model_validate(value) for value in reversed(known) if value["mode"] == "native"]
         return [{
             "id": snapshot.id, "version": snapshot.version, "collected_at": snapshot.collected_at,
             "counts": Counter(item.status for item in evaluate(
-                snapshot, selected.controls if selected else None, as_of=snapshot.collected_at,
+                snapshot, selected.controls if selected else None, as_of=snapshot.collected_at, exceptions=exceptions,
             )),
         } for snapshot in snapshots]
 
     @app.get(prefix + "/catalogs")
     def catalogs(current: Actor = Depends(require("read"))):
         with store.db() as conn:
-            return store.list(conn, current.binding, "catalog")
+            return [item | {"id": item["name"] if item.get("version", 1) == 1 else f"{item['name']}@{item['version']}"}
+                    for item in store.list(conn, current.binding, "catalog")]
 
     @app.post(prefix + "/catalogs", status_code=201)
     def save_catalog(data: Catalog, current: Actor = Depends(require("publish"))):
         if len({item.id for item in data.controls}) != len(data.controls):
             raise ValueError("Control identifiers must be unique")
         with store.db(write=True) as conn:
-            result = store.put(conn, current.binding, "catalog", data.name, data.model_dump(mode="json"))
-            store.audit(conn, current.binding, current.username, "compliance.catalog_created", data.name)
-        return result
+            key = data.name if data.version == 1 else f"{data.name}@{data.version}"
+            result = store.put(conn, current.binding, "catalog", key, data.model_dump(mode="json"), tag=data.name,
+                               assign_version=False)
+            store.audit(conn, current.binding, current.username, "compliance.catalog_created", key)
+        return result | {"id": key}
+
+    @app.get(prefix + "/profiles/{profile}/compliance-exceptions")
+    def list_exceptions(profile: str, current: Actor = Depends(require("read"))):
+        approved = profile_for(current, profile)
+        with store.db() as conn:
+            return control_exceptions(conn, current, approved.id)
+
+    @app.post(prefix + "/compliance-exceptions", status_code=201)
+    def approve_exception(payload: ExceptionRequest, current: Actor = Depends(require("approve"))):
+        profile_for(current, payload.profile)
+        if SECRET_PATTERN.search(payload.rationale):
+            raise ValueError("Remove potential credential material from the exception")
+        with store.db(write=True) as conn:
+            selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", payload.catalog)) if payload.catalog else None
+            control = next((rule for rule in (selected.controls if selected else built_in_controls()) if rule.id == payload.control_id), None)
+            if control is None:
+                raise ValueError("Select a control from the approved catalog")
+            record = ControlException(
+                profile=payload.profile, control_id=control.id, control_digest=control_digest(control),
+                rationale=payload.rationale, reviewer=current.username, expires_at=utcnow() + timedelta(hours=payload.hours),
+            )
+            store.put(conn, current.binding, "control_exception", record.id, record.model_dump(mode="json"), tag=record.profile)
+            store.audit(conn, current.binding, current.username, "compliance.exception_approved", record.id, {"control": control.id})
+        return record
 
     async def limited_body(request: Request) -> bytes:
         data = bytearray()
@@ -421,6 +537,28 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             suggestions = store.list(conn, current.binding, "model_suggestion", tag=document_id, limit=100)
         return {"document": document, "requirements": requirements, "suggestions": suggestions}
 
+    def knowledge_records(conn, current: Actor):
+        requirements = [
+            Requirement.model_validate(item) for item in store.current_requirements(conn, current.binding)
+        ]
+        links = store.list(conn, current.binding, "requirement_link", limit=-1)
+        return requirements, links
+
+    @app.get(prefix + "/requirements/knowledge")
+    def requirement_knowledge(current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            return project_knowledge(*knowledge_records(conn, current))
+
+    @app.post(prefix + "/requirements/knowledge", status_code=201)
+    def record_requirement_link(payload: LinkReview, current: Actor = Depends(require("publish"))):
+        with store.db(write=True) as conn:
+            requirements, links = knowledge_records(conn, current)
+            record = make_link(payload, requirements, links, current.username, cfg.requirement_precedence(*current.binding))
+            store.put(conn, current.binding, "requirement_link", record["id"], record, tag=payload.source_id)
+            store.audit(conn, current.binding, current.username, f"requirement.{payload.relation}",
+                        payload.source_id, {"target_id": payload.target_id, "decision_id": record["id"]})
+        return record
+
     @app.get(prefix + "/inference/status")
     def inference_status(current: Actor = Depends(require("assistant"))):
         config = cfg.model_provider(*current.binding)
@@ -480,11 +618,21 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                 return store.get(conn, current.binding, "requirement", suggestion["requirement_id"])
             document = store.get(conn, current.binding, "document", document_id)
             source = next(item for item in document["segments"] if item["reference"] == suggestion["source_ref"])
+            citation = SourceSpan.model_validate(suggestion["source"]) if suggestion.get("source") else None
+            if citation and (citation.document_sha256 != document["sha256"] or citation.reference != source["reference"]
+                             or citation.end > len(source["text"])):
+                raise ValueError("Suggestion source no longer matches this document")
             requirement = Requirement(
                 requirement_id="model-" + suggestion_id, document_id=document_id,
-                source_ref=source["reference"], original=source["text"], owner=None, intent=suggestion["intent"],
+                source_ref=source["reference"], original=source["text"][citation.start:citation.end] if citation else source["text"],
+                source=citation, owner=None, intent=suggestion["intent"],
                 state="NEEDS_CLARIFICATION", questions=["Confirm the business owner and scope.", *suggestion["clarifications"]],
             )
+            requirement.interpretation = InterpretationProposal(
+                origin="model", intent=requirement.intent, model_suggestion_id=suggestion_id,
+                meaning=requirement.intent if isinstance(requirement.intent, BusinessIntent) else None,
+            )
+            requirement.dependencies = dependencies(requirement.intent)
             saved = store.put(conn, current.binding, "requirement", requirement.requirement_id,
                               requirement.model_dump(mode="json"), tag=document_id)
             store.update(conn, current.binding, "model_suggestion", suggestion_id,
@@ -509,6 +657,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db(write=True) as conn:
             requirements = [Requirement.model_validate(store.get(conn, current.binding, "requirement", item))
                             for item in payload.requirement_ids]
+            enforce_publication(requirements, project_knowledge(*knowledge_records(conn, current)))
             desired = DesiredState(name=payload.name, profile=project_profile.id, approved_by=current.username,
                                    requirements=build_items(requirements))
             saved = store.put(conn, current.binding, "desired", desired.id, desired.model_dump(mode="json"), tag=project_profile.id)
@@ -521,6 +670,21 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         approved = profile_for(current, profile)
         with store.db() as conn:
             return store.list(conn, current.binding, "desired", tag=approved.id, limit=30)
+
+    @app.post(prefix + "/greenfield/plans", status_code=201)
+    def greenfield_design(payload: GreenfieldDesign, current: Actor = Depends(require("publish"))):
+        with store.db(write=True) as conn:
+            desired = DesiredState.model_validate(store.get(conn, current.binding, "desired", payload.desired_id)) if payload.desired_id else None
+            plan = design_plan(payload, desired)
+            store.put(conn, current.binding, "greenfield_plan", plan["id"], plan)
+            store.audit(conn, current.binding, current.username, "greenfield.design_reviewed", plan["id"],
+                        {"missing": len(plan["missing"]), "status": plan["status"]})
+        return plan
+
+    @app.get(prefix + "/greenfield/plans")
+    def greenfield_history(current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            return store.list(conn, current.binding, "greenfield_plan", limit=20)
 
     @app.get(prefix + "/desired/{desired_id}")
     def desired_record(desired_id: str, current: Actor = Depends(require("read"))):
@@ -563,7 +727,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             if snapshot.mode == "endpoint_import":
                 raise ValueError("Imported endpoint reports cannot be used for execution")
             plan = compile_plan(snapshot, desired, profile.scope_dn, current.username,
-                                configuration_digest=configuration_digest(profile))
+                                configuration_digest=configuration_digest(profile), windows_controls=profile.windows_controls)
             impact = simulate(snapshot, plan)
             if impact.introduced_cycles:
                 from .planning import plan_digest
@@ -634,7 +798,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             denied = None
             if current.username != plan.requested_by:
                 denied = "Only the requesting operator can start this plan"
-            elif not profile.execution:
+            elif not profile.enabled_for(plan.operations):
                 denied = "Execution connector is unavailable"
             try:
                 approval = Approval.model_validate(store.get(conn, current.binding, "approval", f"{plan.id}:{action}"))
@@ -669,6 +833,32 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db() as conn:
             return store.audit_history(conn, current.binding)
 
+    @app.get(prefix + "/operations/status")
+    def operations_status(current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            tasks = conn.execute("""
+                SELECT status,count(*) AS count FROM tasks WHERE organization=? AND project=? GROUP BY status
+            """, current.binding).fetchall()
+            delivery = store.list(conn, current.binding, "event_receipt", limit=40)
+            journal = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        worker = getattr(app.state, "worker_thread", None)
+        recovery = {}
+        for name in ("backup", "restore"):
+            path = cfg.root / f"last-{name}.json"
+            try:
+                if not path.is_symlink() and path.stat().st_size < 16_000:
+                    record = json.loads(path.read_text())
+                    recovery[name] = {"status": record["status"], "at": record["at"]}
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return {
+            "database": {"engine": "SQLite", "journal": journal},
+            "worker": "RUNNING" if worker and worker.is_alive() else "UNAVAILABLE",
+            "task_counts": {row["status"]: row["count"] for row in tasks},
+            "recent_delivery": dict(Counter(item["disposition"] for item in delivery)),
+            "recovery": recovery,
+        }
+
     @app.post(prefix + "/assistant")
     def assistant(payload: Question, current: Actor = Depends(require("assistant"))):
         with store.db() as conn:
@@ -697,13 +887,15 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                         verification = None
                     completed.append(task | {"receipts": store.receipts(conn, task["id"]), "verification": verification})
             audit = store.audit_history(conn, current.binding) if audience == "internal" else []
+            exceptions = control_exceptions(conn, current, snapshot.profile)
         content, content_type = render(report_data(snapshot, audience == "public", desired, current_profile.scope_dn,
-                                                   execution=completed, audit=audit, plans=plans), format)
+                                                   execution=completed, audit=audit, plans=plans, exceptions=exceptions), format)
         return Response(content, media_type=content_type,
                         headers={"Content-Disposition": f'attachment; filename="adie-{audience}-report.{format}"'})
 
     @app.get(prefix + "/integrations/events")
     def events(after: Annotated[int, Query(ge=0)] = 0, format: Literal["json", "ndjson"] = "json",
+               version: Annotated[int, Query(ge=1, le=2)] = 1,
                current: Actor = Depends(require("integration"))):
         with store.db() as conn:
             rows = conn.execute("""
@@ -713,7 +905,8 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         ordered = [dict(row) for row in reversed(rows)]
         reference = cfg.event_signing_ref(*current.binding)
         try:
-            published = sanitized_events(ordered, cfg.secret(reference) if reference else None)
+            published = sanitized_events(ordered, cfg.secret(reference) if reference else None,
+                                         namespace=current.binding, version=version)
         except OSError as exc:
             raise HTTPException(503, "Integration signing key unavailable") from exc
         next_sequence = rows[-1]["sequence"] if rows else after
@@ -721,7 +914,36 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             import json
             content = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in published)
             return Response(content, media_type="application/x-ndjson", headers={"X-ADIE-Next-Sequence": str(next_sequence)})
-        return {"schema_version": 1, "events": published, "next_sequence": next_sequence}
+        return {"schema_version": version, "events": published, "next_sequence": next_sequence}
+
+    @app.post(prefix + "/integrations/events/receipt")
+    def acknowledge_event(payload: EventReceiptRequest, current: Actor = Depends(require("integration"))):
+        with store.db(write=True) as conn:
+            row = conn.execute("""
+                SELECT sequence,action,at FROM audit WHERE organization=? AND project=? AND sequence=?
+            """, (*current.binding, payload.sequence)).fetchone()
+            emitted = sanitized_events([dict(row)], namespace=current.binding, version=2) if row else []
+            if not emitted or emitted[0]["event_id"] != payload.event_id:
+                raise HTTPException(404, "Unknown project event")
+            identifier = digest([payload.event_id, current.username, payload.consumer])
+            record = payload.model_dump(mode="json") | {"id": identifier, "actor": current.username,
+                                                       "at": utcnow().isoformat(), "attempts": 1}
+            try:
+                previous = store.get(conn, current.binding, "event_receipt", identifier)
+            except KeyError:
+                store.put(conn, current.binding, "event_receipt", identifier, record, tag=payload.consumer)
+            else:
+                if previous["disposition"] == "accepted":
+                    return previous
+                record["attempts"] = previous["attempts"] + 1
+                store.update(conn, current.binding, "event_receipt", identifier, record)
+            store.audit(conn, current.binding, current.username, "integration.event_" + payload.disposition, identifier)
+        return record
+
+    @app.get(prefix + "/integrations/delivery")
+    def delivery_history(current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            return store.list(conn, current.binding, "event_receipt", limit=40)
 
     @app.get(prefix + "/integrations/exchange")
     def exchange(profile: str, current: Actor = Depends(require("integration"))):
@@ -756,27 +978,43 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db() as conn:
             return {"schema_version": 1, "artifacts": store.list(conn, current.binding, "external_artifact", tag=config.id)}
 
-    @app.post(prefix + "/integrations/exchange/inbox")
-    def receive_exchange(profile: str, payload: ExternalExchange, current: Actor = Depends(require("integration_submit"))):
-        config = profile_for(current, profile)
+    def save_exchange(config: Profile, artifacts: list[ExchangeItem], origin: str, current: Actor):
         processed = []
         with store.db(write=True) as conn:
-            for artifact in payload.artifacts:
+            for artifact in artifacts:
                 if artifact.evidence_reference and not artifact.evidence_reference.startswith("aria:"):
                     raise ValueError("Imported evidence references must use the aria namespace")
-                identifier = digest([config.id, payload.origin, artifact.kind, artifact.external_id])
+                identifier = digest([config.id, origin, artifact.kind, artifact.external_id])
                 item = artifact.model_dump(mode="json")
                 try:
                     previous = store.get(conn, current.binding, "external_artifact", identifier)
                 except KeyError:
                     store.put(conn, current.binding, "external_artifact", identifier,
-                              {"id": identifier, "origin": payload.origin, "item": item}, tag=config.id)
+                              {"id": identifier, "origin": origin, "item": item}, tag=config.id)
                     processed.append(identifier)
                 else:
                     if previous["item"] != item:
                         raise HTTPException(409, "An external artifact already exists with different content")
             store.audit(conn, current.binding, current.username, "exchange.received", config.id, {"new": len(processed)})
         return {"schema_version": 1, "received": len(processed)}
+
+    @app.post(prefix + "/integrations/exchange/inbox")
+    def receive_exchange(profile: str, payload: ExternalExchange, current: Actor = Depends(require("integration_submit"))):
+        return save_exchange(profile_for(current, profile), payload.artifacts, payload.origin, current)
+
+    @app.post(prefix + "/integrations/aria/sync")
+    def synchronize_aria(profile: str, current: Actor = Depends(require("integration_submit"))):
+        config = profile_for(current, profile)
+        source = cfg.aria_source(*current.binding)
+        if not source:
+            raise HTTPException(409, "No reviewed ARIA source is configured")
+        try:
+            artifacts = read_aria_findings(cfg, source)
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+            with store.db(write=True) as conn:
+                store.audit(conn, current.binding, current.username, "integration.aria_read_failed", config.id)
+            raise HTTPException(503, "The configured ARIA evidence source is unavailable") from exc
+        return save_exchange(config, artifacts, "aria", current)
 
     if cfg.frontend and (Path(cfg.frontend) / "index.html").is_file():
         app.mount("/", StaticFiles(directory=cfg.frontend, html=True), name="console")

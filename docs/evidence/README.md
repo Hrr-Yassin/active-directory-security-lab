@@ -1,5 +1,21 @@
 # ADIE evidence gallery
 
+## V3 visible Chromium
+
+The browser used the existing read-only Server 2022 connection and fictional French and English documents. The native Windows configuration and rollback results are documented separately in the [V3 engineering report](../adie/v3-acceptance.md).
+
+| View | Capture |
+| --- | --- |
+| Native discovery dashboard | [Enterprise overview](screenshots/adie-v3-native-overview.png) |
+| French source and typed interpretation | [Extracted requirements](screenshots/adie-v3-french-requirements.png) · [Requirement review](screenshots/adie-v3-source-trace.png) |
+| English policy and cross-document conflict | [Reviewed sources](screenshots/adie-v3-cross-document-review.png) |
+| AS-IS and TO-BE | [Comparison](screenshots/adie-v3-configuration-comparison.png) · [Simulation](screenshots/adie-v3-simulation.png) |
+| Native ACL graph | [Configured access and principals](screenshots/adie-v3-directory-access.png) |
+| Greenfield workflow | [Prerequisites and design](screenshots/adie-v3-greenfield.png) |
+| Operations and reporting | [Runtime evidence](screenshots/adie-v3-operations.png) · [Public PDF](adie-v3-public-report.pdf) |
+
+## V2 evidence
+
 These 1920×1080 images are captures of the running console in visible Chromium. Directory views show Windows measurements from the isolated lab. Source documents and disposable identity names are fictional. Deployment views show retained execution records after cleanup.
 
 | View | Evidence |

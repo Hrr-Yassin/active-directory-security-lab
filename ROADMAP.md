@@ -4,10 +4,11 @@ The released write scope follows the [operations runbook](docs/adie/operations.m
 
 | Follow-up gate | Required validation |
 | --- | --- |
-| Managed client policy | Observe a supported domain-joined client, inspect effective Group Policy and verify authorized access and encrypted LAPS backup |
-| Broader native changes | Review separate GPO, ACL and delegation connectors. Pilot against isolated resources with backups and reversal checks. |
-| Infrastructure portability | Exercise fictional test identities on another approved site or domain. Verify partial failure and replication boundaries. |
-| Production service | Exercise enterprise SSO, externally reviewed authorization, durable key management, recovery objectives, concurrency and retention |
-| Interoperability | Test signed event relay and retries with an authorized consumer. Validate the ARIA contract with a reviewed client. |
+| Managed client policy | Use an authorized domain-join-capable client for effective Group Policy and encrypted LAPS evidence. The owner kept the existing Home edition. |
+| Native worker acceptance | Qualify the five Windows controls through an enrolled restricted writer identity and independent API approvers. Add advanced GPO or fine-grained policy writes with their own pilots. |
+| Calculated access | Explain the uncertain native token and ACL assumptions with a larger measured corpus of file-server behavior. |
+| Infrastructure portability | Qualify a second authorized forest and a separately approved standalone greenfield server. Exercise replication and cross-site boundaries. |
+| Production service | Test an enterprise OIDC issuer, external secret management, multi-worker coordination, recovery objectives and long-duration monitoring. |
+| Interoperability | Obtain an authorized Wazuh archive receipt for V3 and a live read credential for a reviewed ARIA session. |
 
-See the [measured readiness assessment](docs/adie/acceptance.md#readiness-assessment).
+See the [V3 measured readiness assessment](docs/adie/v3-acceptance.md#before-and-after).

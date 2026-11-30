@@ -1,5 +1,19 @@
 # ADIE goals
 
+## V3 enterprise objectives
+
+| Priority | Acceptance evidence |
+| --- | --- |
+| Bilingual, source-linked design | Frozen corpus, exact citations, typed review and cross-document decisions |
+| Scoped Windows configuration | Native GPO, SMB, NTFS and delegation verification with separately approved execution and rollback |
+| Infrastructure intelligence | ACL resolution, calculated access with explicit unknowns, native authorization sampling and versioned simulation |
+| Enterprise operations | Greenfield prerequisites, profile portability, scheduled evidence, full recovery, scoped SSO and peer interoperability |
+| Release | Independent checks, reviewed evidence, compatibility claims bounded to measured scope and a protected merge |
+
+See the [V3 completion and readiness assessment](docs/adie/v3-acceptance.md).
+
+## V2 objectives
+
 Build an evidence-backed product for approved Windows Active Directory administration using the existing isolated validation lab.
 
 | Objective | Acceptance evidence |

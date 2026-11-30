@@ -3,7 +3,7 @@ name: ADIE validation
 on:
   pull_request:
   push:
-    branches: [main, 'feature/ad-intelligence-engine*']
+    branches: [main, 'feature/ad-intelligence-engine*', 'feature/adie-v3-*']
 
 permissions:
   contents: read

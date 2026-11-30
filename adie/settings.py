@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 
-from .models import Contract, Key
+from .models import Contract, Key, Sha256, WindowsControl
 
 HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 DN_LABEL = re.compile(r"^(?:OU=[A-Za-z0-9 _-]+,)+(?:DC=[A-Za-z0-9-]+,)*DC=[A-Za-z0-9-]+$", re.I)
@@ -76,6 +76,8 @@ class Profile(Contract):
     delegation_bases: list[str] = Field(default_factory=list, max_length=12)
     scope_dn: str | None = None
     execution: LdapEndpoint | None = None
+    windows_execution: Endpoint | None = None
+    windows_controls: list[WindowsControl] = Field(default_factory=list, max_length=40)
     interval_seconds: int = Field(default=0, ge=0, le=86_400)
 
     @model_validator(mode="after")
@@ -102,9 +104,28 @@ class Profile(Contract):
             or self.execution.username.casefold() == self.endpoint.username.casefold()
         ):
             raise ValueError("Execution and discovery credentials must be separate")
+        if self.windows_execution and (
+            not self.windows_controls or self.windows_execution.host != self.endpoint.host
+            or self.windows_execution.credential_ref == self.endpoint.credential_ref
+            or self.windows_execution.username.casefold() == self.endpoint.username.casefold()
+        ):
+            raise ValueError("Windows writes require enrolled controls and a separate identity on the approved read endpoint")
+        if self.windows_controls:
+            if not self.scope_dn or len({control.id.casefold() for control in self.windows_controls}) != len(self.windows_controls):
+                raise ValueError("Windows controls require a managed OU and unique identifiers")
+            scope = self.scope_dn.casefold()
+            for control in self.windows_controls:
+                ou = getattr(control.target, "pilot_ou", self.scope_dn).casefold()
+                if ou != scope and not ou.endswith("," + scope):
+                    raise ValueError("Windows control OU is outside the managed root")
         if any(not re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", name) for name in self.resource_shares):
             raise ValueError("Resource share must be explicitly named")
         return self
+
+    def enabled_for(self, operations) -> bool:
+        return bool(operations) and all(
+            self.windows_execution if operation.kind == "windows_control" else self.execution for operation in operations
+        )
 
 
 class ModelProvider(Contract):
@@ -112,9 +133,11 @@ class ModelProvider(Contract):
     base_url: str = Field(max_length=240)
     model: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$")
     mode: Literal["local", "remote"] = "local"
+    protocol: Literal["openai", "ollama"] = "openai"
     credential_ref: Key | None = None
     allow_remote: bool = False
     allow_reviewed_remote_documents: bool = False
+    remote_document_digests: list[Sha256] = Field(default_factory=list, max_length=500)
     paid_usage_allowed: bool = False
     input_usd_per_million: Decimal = Field(default=Decimal(0), ge=0, le=1000)
     output_usd_per_million: Decimal = Field(default=Decimal(0), ge=0, le=1000)
@@ -135,10 +158,68 @@ class ModelProvider(Contract):
             raise ValueError("Local models require a literal loopback address")
         if self.mode == "remote" and (not self.allow_remote or url.scheme != "https"):
             raise ValueError("Remote models require explicit authorization and HTTPS")
+        if self.protocol == "ollama" and self.mode != "local":
+            raise ValueError("The Ollama transport is limited to a local provider")
         if (self.input_usd_per_million or self.output_usd_per_million) and (
             not self.paid_usage_allowed or not self.daily_cost_micros
         ):
             raise ValueError("Billable models require explicit authorization and a daily cost limit")
+        return self
+
+
+class RequirementPrecedence(Contract):
+    higher: str = Field(min_length=1, max_length=120)
+    lower: str = Field(min_length=1, max_length=120)
+
+
+class AriaReadSource(Contract):
+    base_url: str = Field(max_length=240)
+    session_id: Key
+    credential_ref: Key
+    allow_remote: bool = False
+
+    @model_validator(mode="after")
+    def exact_destination(self) -> "AriaReadSource":
+        target = urlsplit(self.base_url)
+        if (
+            not target.hostname or target.username or target.password or target.query or target.fragment
+            or target.path.rstrip("/") != "/api/team"
+            or (target.hostname in {"127.0.0.1", "::1"} and target.scheme not in {"http", "https"})
+            or (target.hostname not in {"127.0.0.1", "::1"} and (target.scheme != "https" or not self.allow_remote))
+        ):
+            raise ValueError("Enroll an exact loopback or approved HTTPS ARIA Team API endpoint")
+        return self
+
+
+class OidcAccount(Contract):
+    subject: str = Field(min_length=1, max_length=240)
+    username: Key
+
+
+class OidcProvider(Contract):
+    organization: Key
+    issuer: str = Field(max_length=500)
+    authorization_endpoint: str = Field(max_length=500)
+    token_endpoint: str = Field(max_length=500)
+    jwks_uri: str = Field(max_length=500)
+    client_id: str = Field(min_length=1, max_length=180)
+    credential_ref: Key
+    accounts: list[OidcAccount] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def endpoints_and_identities(self) -> "OidcProvider":
+        issuer = urlsplit(self.issuer)
+        exact = (issuer.scheme, issuer.netloc)
+        for text in (self.issuer, self.authorization_endpoint, self.token_endpoint, self.jwks_uri):
+            target = urlsplit(text)
+            if (
+                not target.hostname or target.username or target.password or target.query or target.fragment
+                or exact != (target.scheme, target.netloc)
+                or (target.scheme != "https" and (target.scheme != "http" or target.hostname not in {"127.0.0.1", "::1"}))
+            ):
+                raise ValueError("Configure pinned OIDC URLs on the exact HTTPS issuer origin")
+        if len({item.subject for item in self.accounts}) != len(self.accounts):
+            raise ValueError("Each external OIDC subject needs one local mapping")
         return self
 
 
@@ -148,6 +229,24 @@ class ProjectSettings(Contract):
     profiles: list[Profile] = Field(default_factory=list)
     model_provider: ModelProvider | None = None
     event_signing_ref: Key | None = None
+    requirement_precedence: list[RequirementPrecedence] = Field(default_factory=list, max_length=100)
+    aria_read: AriaReadSource | None = None
+
+    @model_validator(mode="after")
+    def validate_precedence(self) -> "ProjectSettings":
+        pairs = {(item.higher.casefold(), item.lower.casefold()) for item in self.requirement_precedence}
+        if len(pairs) != len(self.requirement_precedence):
+            raise ValueError("Duplicate precedence")
+        parents: dict[str, set[str]] = {}
+        for higher, lower in pairs:
+            parents.setdefault(lower, set()).add(higher)
+        while parents:
+            roots = {item for item, authorities in parents.items() if not authorities.intersection(parents)}
+            if not roots:
+                raise ValueError("Requirement precedence cannot be cyclic")
+            for root in roots:
+                del parents[root]
+        return self
 
 
 class Settings(Contract):
@@ -156,6 +255,8 @@ class Settings(Contract):
     secure_cookies: bool = False
     projects: list[ProjectSettings] = Field(default_factory=list)
     frontend: Path | None = None
+    secret_directory: Path | None = None
+    oidc: list[OidcProvider] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def validate_origin(self) -> "Settings":
@@ -175,6 +276,10 @@ class Settings(Contract):
         for item in self.projects:
             if len({profile.id for profile in item.profiles}) != len(item.profiles):
                 raise ValueError("Duplicate infrastructure profile")
+        if len({item.organization for item in self.oidc}) != len(self.oidc):
+            raise ValueError("Configure one OIDC issuer per organization")
+        if self.secure_cookies and any(urlsplit(item.issuer).scheme != "https" for item in self.oidc):
+            raise ValueError("HTTPS deployments require HTTPS OIDC issuers")
         return self
 
     def profile_map(self, organization: str, project: str) -> dict[str, Profile]:
@@ -192,8 +297,16 @@ class Settings(Contract):
         return next((entry.event_signing_ref for entry in self.projects
                      if (entry.organization, entry.project) == (organization, project)), None)
 
+    def requirement_precedence(self, organization: str, project: str) -> list[RequirementPrecedence]:
+        return next((entry.requirement_precedence for entry in self.projects
+                     if (entry.organization, entry.project) == (organization, project)), [])
+
+    def aria_source(self, organization: str, project: str) -> AriaReadSource | None:
+        return next((entry.aria_read for entry in self.projects
+                     if (entry.organization, entry.project) == (organization, project)), None)
+
     def secret(self, reference: str) -> str:
-        directory = self.root / "secrets"
+        directory = self.secret_directory or self.root / "secrets"
         directory_stat = directory.lstat()
         if not stat.S_ISDIR(directory_stat.st_mode) or directory_stat.st_uid != os.getuid() or directory_stat.st_mode & 0o077:
             raise PermissionError("Secrets directory must be owned by the service user and private")
