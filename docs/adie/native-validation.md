@@ -1,0 +1,24 @@
+# Native validation runbook
+
+The Windows lab is a validation environment. Host networking, endpoints and credential references are deployment inputs. The existing historical [lab assessment](../assessment.md) documents its original validation scope.
+
+## Capture before change
+
+1. Verify both VMs remain on the isolated lab bridge, Fedora SELinux is Enforcing, and the existing snapshots are available.
+2. Capture discovery and independent native inventory into the private runtime evidence directory. Capture the proposed OU's absence and the parent security descriptor. Back up the AD system state according to the operator's recovery policy before changing an existing directory object. This pilot only creates an isolated, previously absent subtree. Its recovery procedure deletes verified pilot objects and their delegation, which never existed in the baseline.
+3. Verify LDAPS server certificate and directory naming context. Confirm the validation scope has no collision and report any shortfall before requesting scope approval.
+4. Request explicit approval for the exact validation root, temporary scoped identity, and disposable objects. Preserve evidence and record the created object GUIDs immediately.
+
+## Scoped deployment and cleanup
+
+Use a new protected root OU named `ADIE Validation` with separate `Managed` and `Operators` child OUs. Scope native writes to descendants of the `Managed` OU by distinguished name and GUID. Give the disposable operator only object creation/deletion for the supported classes and write access to description, member, and account-control attributes within `Managed`. Keep directory discovery and approval identities separate from the LDAP write identity.
+
+Inspect the digest-bound plan and capture the reviewed prerequisites. Apply, verify through independent native queries, and rehearse reversal. Verify the write identity cannot modify a target outside the OU. For cleanup, verify object GUIDs and stop on any unexpected object, attribute or dependency. Disable the disposable operator, remove the delegated ACEs with the subtree, and verify that baseline objects and services still match. A VM revert would discard intervening changes such as SOC agent state and must be handled under the lab's separate recovery process.
+
+## Endpoint
+
+Use `adie/windows/endpoint.ps1` on the local Windows 11 console and import the private JSON capture. Keep manual observations and direct remote captures distinguishable. Windows 11 Home has no supported AD domain join. Check the current edition and membership natively before considering domain policies or Windows LAPS applicability.
+
+## Greenfield
+
+Fixture rehearsals can validate cyclic dependencies, policy visibility and directory topology without a new Windows VM. Forest creation, promotion, DNS cutover and real multisite replication require separate native infrastructure and acceptance.

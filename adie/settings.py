@@ -1,0 +1,169 @@
+import ipaddress
+import os
+import re
+import stat
+import tomllib
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import Field, model_validator
+
+from .models import Contract, Key
+
+HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+DN_LABEL = re.compile(r"^(?:OU=[A-Za-z0-9 _-]+,)+(?:DC=[A-Za-z0-9-]+,)*DC=[A-Za-z0-9-]+$", re.I)
+
+
+class Endpoint(Contract):
+    host: str
+    username: str = Field(min_length=1, max_length=200)
+    credential_ref: Key
+    port: int = Field(default=5986, ge=1, le=65535)
+    auth: str = "negotiate"
+    tls: bool = True
+    ca_file: Path | None = None
+    timeout: int = Field(default=20, ge=5, le=90)
+    isolated_lab_network: str | None = None
+    configuration_name: str = Field(default="Microsoft.PowerShell", pattern=r"^[A-Za-z0-9._-]{1,80}$")
+
+    @model_validator(mode="after")
+    def secure_endpoint(self) -> "Endpoint":
+        if not HOST.fullmatch(self.host) or self.auth not in {"negotiate", "kerberos", "ntlm"}:
+            raise ValueError("Expected an approved hostname or IPv4 address and integrated authentication")
+        if not self.tls:
+            if not self.isolated_lab_network:
+                raise ValueError("WSMan encryption without TLS requires an explicit isolated lab profile")
+            address = ipaddress.IPv4Address(self.host)
+            network = ipaddress.IPv4Network(self.isolated_lab_network)
+            private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+            if address not in network or not any(network.subnet_of(ipaddress.IPv4Network(n)) for n in private):
+                raise ValueError("Isolated endpoint must be a literal address in the approved RFC1918 subnet")
+        return self
+
+
+class LdapEndpoint(Contract):
+    host: str
+    address: str | None = None
+    username: str = Field(min_length=1, max_length=200)
+    credential_ref: Key
+    port: int = Field(default=636, ge=1, le=65535)
+    ca_file: Path | None = None
+    timeout: int = Field(default=15, ge=5, le=60)
+
+    @model_validator(mode="after")
+    def validate_addresses(self) -> "LdapEndpoint":
+        if not HOST.fullmatch(self.host) or "." not in self.host:
+            raise ValueError("LDAPS requires the server DNS certificate name")
+        if self.address:
+            ipaddress.IPv4Address(self.address)
+        return self
+
+
+class Profile(Contract):
+    id: Key
+    label: str = Field(min_length=1, max_length=80)
+    endpoint: Endpoint
+    approved_endpoints: list[str] = Field(min_length=1)
+    expected_domain: str
+    expected_forest: str | None = None
+    collection_base: str | None = None
+    collection_depth: str = "subtree"
+    query_limit: int = Field(default=5000, ge=100, le=25000)
+    sections: list[str] = Field(default_factory=list)
+    resource_shares: list[str] = Field(default_factory=list, max_length=50)
+    delegation_bases: list[str] = Field(default_factory=list, max_length=12)
+    scope_dn: str | None = None
+    execution: LdapEndpoint | None = None
+    interval_seconds: int = Field(default=0, ge=0, le=86_400)
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> "Profile":
+        if not HOST.fullmatch(self.expected_domain) or "." not in self.expected_domain:
+            raise ValueError("Expected a DNS domain")
+        if self.expected_forest and not HOST.fullmatch(self.expected_forest):
+            raise ValueError("Expected a DNS forest")
+        if self.collection_depth not in {"base", "one", "subtree"}:
+            raise ValueError("Invalid collection depth")
+        if self.endpoint.host not in self.approved_endpoints:
+            raise ValueError("Discovery endpoint must be explicitly approved")
+        if self.interval_seconds and self.interval_seconds < 60:
+            raise ValueError("Scheduled discovery interval must be zero or at least 60 seconds")
+        if self.scope_dn and not DN_LABEL.fullmatch(self.scope_dn):
+            raise ValueError("Execution root must be an explicitly scoped OU")
+        if self.execution and (
+            not self.scope_dn or self.execution.host not in self.approved_endpoints
+            or (self.execution.address and self.execution.address not in self.approved_endpoints)
+        ):
+            raise ValueError("Execution needs an approved endpoint and OU scope")
+        if self.execution and (
+            self.execution.credential_ref == self.endpoint.credential_ref
+            or self.execution.username.casefold() == self.endpoint.username.casefold()
+        ):
+            raise ValueError("Execution and discovery credentials must be separate")
+        if any(not re.fullmatch(r"[A-Za-z0-9 _.-]{1,80}", name) for name in self.resource_shares):
+            raise ValueError("Resource share must be explicitly named")
+        return self
+
+
+class ProjectSettings(Contract):
+    organization: Key
+    project: Key
+    profiles: list[Profile] = Field(default_factory=list)
+
+
+class Settings(Contract):
+    root: Path
+    origin: str = "http://127.0.0.1:5173"
+    secure_cookies: bool = False
+    projects: list[ProjectSettings] = Field(default_factory=list)
+    frontend: Path | None = None
+
+    @model_validator(mode="after")
+    def validate_origin(self) -> "Settings":
+        url = urlsplit(self.origin)
+        if (
+            url.scheme not in {"http", "https"} or not url.hostname
+            or url.path or url.query or url.fragment or url.username or url.password
+        ):
+            raise ValueError("Origin must be an exact HTTP(S) origin")
+        if url.scheme != "https" and (url.hostname not in {"127.0.0.1", "localhost", "::1"} or self.secure_cookies):
+            raise ValueError("Plain HTTP is permitted only for loopback development")
+        if url.scheme == "https" and not self.secure_cookies:
+            raise ValueError("HTTPS deployments require Secure session cookies")
+        bindings = [(item.organization, item.project) for item in self.projects]
+        if len(bindings) != len(set(bindings)):
+            raise ValueError("Duplicate project settings")
+        for item in self.projects:
+            if len({profile.id for profile in item.profiles}) != len(item.profiles):
+                raise ValueError("Duplicate infrastructure profile")
+        return self
+
+    def profile_map(self, organization: str, project: str) -> dict[str, Profile]:
+        return {
+            profile.id: profile for entry in self.projects
+            if (entry.organization, entry.project) == (organization, project)
+            for profile in entry.profiles
+        }
+
+    def secret(self, reference: str) -> str:
+        directory = self.root / "secrets"
+        directory_stat = directory.lstat()
+        if not stat.S_ISDIR(directory_stat.st_mode) or directory_stat.st_uid != os.getuid() or directory_stat.st_mode & 0o077:
+            raise PermissionError("Secrets directory must be owned by the service user and private")
+        fd = os.open(directory / reference, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PermissionError("Credential reference must be an owner-only regular file")
+            value = file.read(4097).rstrip("\r\n")
+        if not value or len(value) > 4096 or "\n" in value or "\r" in value:
+            raise ValueError("Invalid credential reference")
+        return value
+
+
+def load_settings() -> Settings:
+    path = Path(os.getenv("ADIE_CONFIG", ".adie/settings.toml"))
+    if path.is_file():
+        with path.open("rb") as file:
+            return Settings.model_validate(tomllib.load(file))
+    return Settings(root=Path(".adie"))
