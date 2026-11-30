@@ -1,5 +1,13 @@
 # ADIE handoff
 
+## V3 continuation
+
+- Branch `feature/adie-v3-enterprise-engine` starts from the verified GitHub main, `eba1f821ecaaae8b516335e822d0a56795db9ac4`. The working V2 tree was clean and identical at its feature tip.
+- Follow the V3 campaign in [PROGRESS.md](PROGRESS.md). The immediate work is bilingual extraction, typed proposals and supported native pilot operations. Keep workstation licensing, effective policy, a second native environment and greenfield promotion gated on actual prerequisites.
+- The existing Python environment is under `.local-lab/adie-venv`. Use authorized credential references and save raw Windows and browser captures in private runtime storage.
+
+## V2 evidence and recovery
+
 - The existing lab is restored. Independent Windows queries matched all 18 recorded baseline facts after cleanup. Both original guests and snapshots remain in place on the isolated network.
 - The temporary managed OU and delegated account are gone. The local profiles have write execution disabled. A new write campaign requires a fresh scoped identity and authorization.
 - Private runtime state, acceptance captures, generated proof and credentials are under `.adie/` or `.local-lab/` on the workstation. Start with the sanitized [acceptance report](docs/adie/acceptance.md) and [public evidence gallery](docs/evidence/README.md).
