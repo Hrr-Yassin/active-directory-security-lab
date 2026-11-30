@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpenCheck, CalendarClock, ChevronRight, Download, FileBarChart, History, MessageSquareText, Search, Send, ShieldCheck } from 'lucide-react'
 import { date, human, json, projectPath, request } from './api'
-import type { Answer, Change, Control, Profile, ProviderStatus, Session, Snapshot, Workspace } from './api'
+import type { Answer, Change, CompliancePoint, Control, Profile, ProviderStatus, Session, Snapshot, Workspace } from './api'
 import { Badge, Callout, Empty, EvidenceLink, Modal, Panel, problem, Wait } from './ui'
 import type { Notify, ShowEvidence } from './ui'
 export function Compliance({ project, snapshot, controls, show, notify }: {
@@ -13,6 +13,9 @@ export function Compliance({ project, snapshot, controls, show, notify }: {
   const [catalogs, setCatalogs] = useState<{name: string}[]>([])
   const [catalog, setCatalog] = useState('')
   const [custom, setCustom] = useState<Control[] | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [history, setHistory] = useState<CompliancePoint[] | null>(null)
+  const [historyError, setHistoryError] = useState('')
   useEffect(() => {
     void request<{name:string}[]>(projectPath(project,'/catalogs')).then(setCatalogs).catch(e => notify(problem(e),'danger'))
   }, [project])
@@ -21,6 +24,17 @@ export function Compliance({ project, snapshot, controls, show, notify }: {
     void request<Control[]>(projectPath(project, `/snapshots/${snapshot.id}/compliance?catalog=${encodeURIComponent(catalog)}`))
       .then(setCustom).catch(e => notify(problem(e),'danger'))
   }, [project, catalog, snapshot.id])
+  useEffect(() => {
+    let active = true
+    setHistory(null);setHistoryError('')
+    if (historyOpen) {
+      const query = catalog ? '?catalog=' + encodeURIComponent(catalog) : ''
+      void request<CompliancePoint[]>(projectPath(project, `/profiles/${snapshot.profile}/compliance-history${query}`))
+        .then(result => { if (active) setHistory(result) })
+        .catch(error => { if (active) setHistoryError(problem(error)) })
+    }
+    return () => { active = false }
+  }, [project, catalog, snapshot.profile, snapshot.id, historyOpen])
   const source = custom ?? controls
   const states = ['COMPLIANT', 'NON_COMPLIANT', 'UNKNOWN', 'NOT_TESTED', 'NOT_APPLICABLE']
   const rows = source.filter(item => (filter === 'all' || filter === item.status) && `${item.id} ${item.title}`.toLowerCase().includes(search.toLowerCase()))
@@ -28,6 +42,14 @@ export function Compliance({ project, snapshot, controls, show, notify }: {
     <div className="tiles compact-tiles">{states.map(status => <button key={status} className="tile" onClick={() => setFilter(filter === status ? 'all' : status)}>
       <Badge value={status} /><div className="tile-metric">{source.filter(item => item.status === status).length}</div>
     </button>)}</div>
+    <Panel title="Compliance history" caption="The selected baseline evaluated at the time of each native capture."
+      action={<button className="secondary" onClick={() => setHistoryOpen(!historyOpen)}>{historyOpen ? 'Hide history' : 'View history'}</button>}>
+      {historyOpen && (historyError ? <Callout tone="danger">{historyError}</Callout> : !history ? <Wait label="Loading compliance history" /> :
+        !history.length ? <Empty title="No native snapshots" detail="Historical compliance requires native directory evidence." /> :
+        <div className="table-scroll"><table><thead><tr><th>Snapshot · UTC</th>{states.map(status => <th key={status}>{human(status)}</th>)}</tr></thead>
+          <tbody>{history.map(point => <tr key={point.id}><td>v{point.version} · {date(point.collected_at, true)}</td>
+            {states.map(status => <td key={status}>{point.counts[status] ?? 0}</td>)}</tr>)}</tbody></table></div>)}
+    </Panel>
     <Panel title="Baseline controls" caption={`Snapshot v${snapshot.version} · ${source.length} control definitions`}
       action={<select aria-label="Baseline catalog" value={catalog} onChange={e => setCatalog(e.target.value)}><option value="">ADIE core baseline</option>
         {catalogs.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}>

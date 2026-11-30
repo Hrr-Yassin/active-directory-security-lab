@@ -1,9 +1,11 @@
-# Deployment status
+# Progress
 
-- Deployed the isolated `corp.example.test` domain on Windows Server 2022 and Fedora KVM/libvirt. Verified AD DS, DNS, Kerberos, SYSVOL, NETLOGON, LDAP signing and trusted LDAPS.
-- Provisioned the lab directory, scoped helpdesk delegation, and Finance and Operations shares. Verified signed access and cross-department denials.
-- Verified twelve checks on the domain controller. All eight controls with comparable evidence for every required role passed after hardening, up from three at baseline. [Paired assessment](evidence/assessment.md)
-- Windows 11 Pro activation is pending. Domain membership, workstation Group Policy, encrypted LAPS backup and the corresponding security measurements remain unavailable. [Deployment instructions](docs/deployment.md)
-- The portfolio includes English and French CV bullets and a five-minute recorded-evidence walkthrough. [Interview and demonstration guide](docs/interview.md)
+| Milestone | Status |
+| --- | --- |
+| ADIE control plane and React console | Implemented on the dedicated branch starting at `1d8a27b` |
+| Native capabilities and acceptance | Extended at `30ea02b`. Independent Windows measurement matched 18 facts before validation and 18 after cleanup. |
+| Pilot safety | Verified stale state, live gates, isolated writes, partial recovery and independent rollback. Removed the disposable OU and delegated account. Current profiles allow read-only discovery. |
+| Windows 11 and SOC | Imported the Home endpoint probe. Confirmed receipt of one sanitized event in the existing Wazuh archive. |
+| Evidence and reproducibility | The [acceptance report](docs/adie/acceptance.md), [gallery](docs/evidence/README.md), and [CI workflow](.github/workflows/adie-validation.yml) record the reviewed delivery. |
 
-See the [evidence index](evidence/README.md) for the console captures and the [architecture diagram](docs/architecture.md) for the deployed and planned components.
+Historical work remains in the [original lab evidence index](evidence/README.md). Operational follow-through is in [HANDOFF.md](HANDOFF.md).

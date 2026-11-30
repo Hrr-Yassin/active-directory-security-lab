@@ -441,7 +441,18 @@ def capture_completed(browser, args, actors, evidence: Evidence):
     expect(page.get_by_label("Infrastructure profile")).to_have_value(args.profile)
     workspace = api_get(page, f"{base}/workspace?profile={args.profile}")
     assert workspace["snapshot"]["mode"] == "native"
-    capture_inventory(page, evidence, workspace["snapshot"], "observed")
+    capture_inventory(page, evidence, workspace["snapshot"], "recorded")
+    main_snapshot_id = workspace["snapshot"]["id"]
+    context = api_get(page, f"{base}/snapshots/{main_snapshot_id}/graph-context")
+    if context["relationships"]:
+        page.get_by_label("Graph perspective").select_option("access")
+        expect(page.get_by_text("Configured ACL entries", exact=False).first).to_be_visible()
+        evidence.result["metrics"]["observed_access_graph_links"] = len(context["relationships"])
+        evidence.screenshot(page, "adie-configured-access")
+    nav(page, "Compliance center")
+    page.get_by_role("button", name="View history", exact=True).click()
+    expect(page.get_by_role("columnheader", name="Snapshot · UTC")).to_be_visible()
+    evidence.screenshot(page, "adie-compliance")
 
     plan = api_get(page, f'{base}/plans/{record["plan_id"]}')["plan"]
     select_plan(page, plan["id"])

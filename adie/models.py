@@ -60,7 +60,10 @@ class Entity(Contract):
 class Relationship(Contract):
     source_id: str
     target_id: str
-    kind: Literal["contains", "member_of", "linked_policy", "hosts", "trusts"]
+    kind: Literal[
+        "contains", "member_of", "linked_policy", "hosts", "trusts",
+        "directory_ace", "share_ace", "ntfs_ace", "policy_permission",
+    ]
     evidence_id: str
     attributes: dict[str, JsonValue] = Field(default_factory=dict)
 

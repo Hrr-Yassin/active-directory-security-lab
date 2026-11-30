@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -197,22 +197,22 @@ def evaluate_value(value, operator: str, expected) -> bool | None:
             return bool(value)
 
 
-def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None) -> list[BaselineFinding]:
+def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None, *, as_of: datetime | None = None) -> list[BaselineFinding]:
     controls = built_in_controls() if catalog is None else catalog
     results = []
     platform = snapshot.sections.get("host.platform")
     role = platform.values.get("domain_role") if platform and platform.evidence.visibility.usable else None
+    earliest = (as_of or utcnow()) - timedelta(hours=24)
     for rule in controls:
         predictions = []
         observed = {}
         references = []
-        native_time = utcnow() - timedelta(hours=24)
         for predicate in rule.predicates:
             section = snapshot.sections.get(predicate.section)
             value = None
             if section:
                 references.append(section.evidence.id)
-                if section.evidence.visibility.usable and section.evidence.collected_at >= native_time:
+                if section.evidence.visibility.usable and section.evidence.collected_at >= earliest:
                     value = section.values.get(predicate.key)
             observed[predicate.section + "/" + predicate.key] = value
             predictions.append(evaluate_value(value, predicate.operator, predicate.value))

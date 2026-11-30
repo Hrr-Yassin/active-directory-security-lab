@@ -3,6 +3,11 @@ export interface Evidence { id: string; source: string; collected_at: string; su
 export interface Fact { evidence: Evidence; values: Record<string, unknown> }
 export interface Entity { id: string; kind: string; name: string; dn: string | null; sid: string | null; evidence: Evidence; attributes: Record<string, unknown> }
 export interface Edge { source_id: string; target_id: string; kind: string; evidence_id: string; attributes: Record<string, unknown> }
+export interface GraphContext {
+  relationships: Edge[]
+  unmapped_acl_entries: number
+  membership_conflicts: { source_id: string; target_id: string; requirement_id: string; evidence_ids: string[] }[]
+}
 export interface Snapshot { id: string; version: number; profile: string; mode: string; collected_at: string; domain: string | null; base_dn: string | null; sections: Record<string, Fact>; entities: Entity[]; relationships: Edge[] }
 export interface SnapshotSummary { id: string; version: number; mode: string; collected_at: string; entity_count: number; domain: string | null; visibility: Record<string, number> }
 export interface Profile { id: string; label: string; domain: string; scope: string | null; execution: boolean; poll_seconds: number }
@@ -30,6 +35,7 @@ export interface Approval { approver: string; requester: string; plan_digest: st
 export interface Receipt { operation_id: string; status: string; evidence_id: string; timestamp: string; code: string | null; observed: unknown }
 export interface PlanDetail { plan: Plan; simulation: Impact; approvals: Partial<Record<'apply' | 'rollback', Approval>>; runs: { task: Task; receipts: Receipt[]; verification: { source?: string; method: string; collected_at?: string; checks: { operation_id: string; status: string; evidence_id: string }[] } | null; preflight?: { findings: Finding[]; observations: Record<string, Fact> } | null }[] }
 export interface Control { id: string; title: string; description: string; status: string; scope: string; source: string; severity: string; expected: unknown; observed: unknown; evidence_id: string | null; recommendation: string; limitation: string }
+export interface CompliancePoint { id: string; version: number; collected_at: string; counts: Record<string, number> }
 export interface Change { change: string; object: string; target?: string; fields: string[]; evidence: string[] }
 export interface Drift { id: string; snapshot_id: string; previous_snapshot_id: string | null; at: string; changes: Change[]; requirements: Finding[]; severity: string; recommendation: string }
 export interface AuditEntry { sequence: number; at: string; actor: string; action: string; target: string | null; detail: unknown }

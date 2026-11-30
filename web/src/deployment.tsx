@@ -150,8 +150,9 @@ export function Deployment({ workspace, project, capable, username, selected, se
   const runRollback = detail?.runs.find(run => run.task.kind === 'rollback')
   const approval = detail?.approvals.apply
   const rollbackApproval = detail?.approvals.rollback
-  const canApprove = !!(plan && plan.operations.length && !plan.blockers.length && capable('approve') && plan.requested_by !== username)
-  const canExecute = !!(plan && capable('execute') && plan.requested_by === username)
+  const writeEnabled = workspace.profiles.some(profile => profile.id === plan?.profile && profile.execution)
+  const canApprove = !!(writeEnabled && plan && plan.operations.length && !plan.blockers.length && capable('approve') && plan.requested_by !== username)
+  const canExecute = !!(writeEnabled && plan && capable('execute') && plan.requested_by === username)
   const fresh = (expires?: string) => !!expires && Date.now() < new Date(expires).getTime()
   useEffect(() => {
     if (tab !== 'audit') return
@@ -185,6 +186,7 @@ export function Deployment({ workspace, project, capable, username, selected, se
           {canExecute && (runApply?.task.status === 'COMPLETED' || runApply?.task.status === 'PARTIAL') && !runRollback
             && <button className="secondary" disabled={!fresh(rollbackApproval?.expires_at)} onClick={() => open('rollback',false)}><RotateCcw size={17} /> Run approved rollback</button>}
         </div>}</div>
+      {plan && !writeEnabled && <div className="panel-footer"><Callout>Execution is disabled for this infrastructure profile. Historical receipts remain available.</Callout></div>}
       <div className="tab-strip">{[['plan','Plan review'],['runs','Execution & verification'],['audit','Audit history']].map(([key,label]) =>
         <button className={tab === key ? 'active' : ''} key={key} onClick={() => setTab(key)}>{label}</button>)}</div>
     </Panel>

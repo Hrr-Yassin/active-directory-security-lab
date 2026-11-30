@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowDownToLine, Bell, Boxes, ChevronDown, CircleHelp, ClipboardCheck, FileChartColumn, FileText, FolderTree,
@@ -8,11 +8,13 @@ import { ApiError, human, json, projectPath, request } from './api'
 import type { Control, Evidence, Session, Snapshot, Workspace } from './api'
 import { Badge, Callout, Empty, EvidenceModal, Panel, problem, Wait } from './ui'
 import { Overview } from './overview'
-import { Explorer, Twin } from './inventory'
+import { Explorer } from './inventory'
 import { Architecture, Documents } from './requirements'
 import { Comparison, Deployment, Simulator } from './deployment'
 import { Assistant, Compliance, DriftView, Reports, Settings } from './operations'
 import './style.css'
+
+const Twin = lazy(() => import('./twin'))
 
 const PAGES: Record<string, {label:string; title:string; subtitle:string; icon: LucideIcon}> = {
   overview:{label:'Overview',title:'Enterprise overview',subtitle:'Directory health, evidence coverage and deployment activity.',icon:LayoutDashboard},
@@ -188,7 +190,9 @@ function App() {
     switch (route) {
       case 'overview': return <Overview workspace={workspace} controls={controls} navigate={navigate} discover={discover} canDiscover={capable('discover')} />
       case 'explorer': return snapshot ? <Explorer workspace={workspace} snapshot={snapshot} selectedSnapshot={snapshotId} onSnapshot={setSnapshotId} show={setEvidenceId} project={project} notify={notify} /> : block
-      case 'graph': return snapshot ? <Twin snapshot={snapshot} show={setEvidenceId} dark={dark} /> : block
+      case 'graph': return snapshot ? <Suspense fallback={<Wait label="Loading the identity graph" />}>
+        <Twin snapshot={snapshot} history={workspace.snapshots} desiredId={workspace.desired?.id} onSnapshot={setSnapshotId}
+          project={project} show={setEvidenceId} dark={dark} /></Suspense> : block
       case 'documents': return <Documents project={project} purpose="requirements" refresh={refresh} notify={notify} capable={capable} />
       case 'architecture': return <Architecture workspace={workspace} project={project} capable={capable} notify={notify} refresh={refresh} />
       case 'comparison': return <Comparison workspace={workspace} project={project} show={setEvidenceId} navigate={navigate} />

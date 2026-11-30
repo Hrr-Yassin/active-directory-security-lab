@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from adie.api import create_app
 from adie.inference import CandidateResponse
-from adie.models import new_id
+from adie.models import MembershipIntent, ObjectRef, Relationship, new_id
 from adie.settings import Settings
 from adie.storage import Binding
 
@@ -70,6 +70,50 @@ def test_auth_origin_isolation_and_resource_locations(running):
         assert auditor.get(location).status_code == 200
         client = TestClient(app, base_url=ORIGIN)
         assert client.get(location).status_code == 401
+
+
+def test_graph_access_and_historical_compliance_are_evidence_bound(running, topology, desired_state):
+    app, _ = running
+    snapshot, _, observe, entity = topology()
+    snapshot.mode = "native"
+    snapshot.sections["domain"].values["netbios"] = "ATELIER"
+    member = entity(ObjectRef(kind="user", path="Worker"), "worker", {"account": "Worker"}, "S-1-5-21-42-42-42-1234")
+    group = entity(ObjectRef(kind="group", path="Reviewers"), "reviewers", {"account": "Reviewers"}, "S-1-5-21-42-42-42-1235")
+    resource = member.model_copy(update={"id": "resource", "kind": "resource", "sid": None, "dn": None, "attributes": {
+        "share_access": [
+            {"trustee": "ATELIER\\Reviewers", "access": "Allow", "rights": "Read"},
+            {"trustee": "EXTERNAL\\Reviewers", "access": "Allow", "rights": "Full"},
+            {"trustee": "ATELIER\\Reviewers", "sid": "S-1-5-21-99-99-99-999", "access": "Allow", "rights": "Full"},
+        ],
+        "ntfs_acl": [{"trustee": group.sid, "access": "Deny", "rights": "Write"}],
+    }})
+    snapshot.entities.append(resource)
+    snapshot.relationships.append(Relationship(source_id=member.id, target_id=group.id, kind="member_of",
+                                               evidence_id=snapshot.sections["membership"].evidence.id))
+    observe("authentication", {"lockout_threshold": 5})
+    desired = desired_state("directory", MembershipIntent(
+        member=ObjectRef(kind="user", path="Worker"), group=ObjectRef(kind="group", path="Reviewers"), present=False,
+    ))
+    store = app.state.store
+    with store.db(write=True) as conn:
+        for kind, item in (("snapshot", snapshot), ("desired", desired)):
+            store.put(conn, Binding("one", "directory"), kind, item.id, item.model_dump(mode="json"), tag="directory")
+    with session(app, "auditor") as auditor, session(app, "external", "two") as outsider:
+        path = f"{PROJECT}/snapshots/{snapshot.id}/graph-context"
+        context = auditor.get(path).json()
+        assert context["unmapped_acl_entries"] == 2
+        assert {edge["kind"] for edge in context["relationships"]} == {"share_ace", "ntfs_ace"}
+        assert all(edge["source_id"] == group.id and edge["evidence_id"] for edge in context["relationships"])
+        assert context["membership_conflicts"][0]["source_id"] == member.id
+        assert outsider.get(path).status_code == 404
+        history_path = PROJECT + "/profiles/directory/compliance-history"
+        history = auditor.get(history_path).json()
+        assert len(history) == 1 and history[0]["id"] == snapshot.id and history[0]["counts"]["UNKNOWN"] > 0
+        assert outsider.get(history_path).json() == []
+        internal = auditor.get(f"{PROJECT}/reports/{snapshot.id}?audience=internal&format=json").json()
+        assert len(internal["configured_access_links"]) == 2
+        assert internal["unmapped_access_entries"] == 2
+        assert "Observed group membership" in auditor.get(f"{PROJECT}/reports/{snapshot.id}?audience=internal").text
 
 
 def test_upload_limit_and_non_echoing_auth_error(running):

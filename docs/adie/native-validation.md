@@ -24,3 +24,15 @@ Use `adie/windows/endpoint.ps1` on the local Windows 11 console and import the p
 Fixture rehearsals can validate cyclic dependencies, policy visibility and directory topology without a new Windows VM. Forest creation, promotion, DNS cutover and real multisite replication require separate native infrastructure and acceptance.
 
 For the November 2026 Windows 11 capture, the workstation executed the [USB evidence wrapper](../../tools/win11_media.ps1) from a temporary read-only image. The wrapper wrote the probe JSON to one disposable volume. The volume was detached and the original optical media restored. The imported probe showed a workgroup configuration and confirmed that the existing Wazuh and Sysmon services were running.
+
+## Visible browser acceptance
+
+Use the repository's Python development dependencies and an installed Playwright Chromium on the workstation's graphical display. Supply the private actor file for the separate operator and reviewer, the approved profile, and a private evidence destination. The automation exercises real deployment. Check the authorized scope before running it in a clean workspace.
+
+```bash
+python -m tools.browser_acceptance --organization enterprise --project directory \
+  --profile approved-pilot --actors /private/acceptance/actors.json \
+  --evidence /private/acceptance/browser
+```
+
+Select the separately authorized pilot profile for a deployment campaign. For an existing successful run, add `--capture-completed /private/acceptance/browser/acceptance.json` and give `--evidence` a fresh destination. This mode checks recorded native results without invoking a new apply or rollback. Use `--chromium` to point to an approved existing Chromium executable if it differs from Playwright's managed installation.

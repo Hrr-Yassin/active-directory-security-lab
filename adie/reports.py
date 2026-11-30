@@ -14,12 +14,13 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from .compliance import evaluate
 from .models import DesiredState, Snapshot
 from .planning import compare
+from .twin import access_links
 
 PUBLIC_SECTIONS = {"forest", "domain", "controller", "ou", "user", "computer", "group", "gpo", "membership", "resource"}
 
 
 def report_data(snapshot: Snapshot, public: bool, desired: DesiredState | None = None, scope: str | None = None,
-                *, execution: list | None = None, audit: list | None = None) -> dict:
+                *, execution: list | None = None, audit: list | None = None, plans: list | None = None) -> dict:
     posture = evaluate(snapshot)
     report = {
         "schema_version": 1, "title": "Active Directory architecture and posture",
@@ -49,8 +50,12 @@ def report_data(snapshot: Snapshot, public: bool, desired: DesiredState | None =
             item.model_dump(mode="json") for item in snapshot.entities
         ]
         report["directory_relationships"] = [edge.model_dump(mode="json") for edge in snapshot.relationships]
+        configured, unresolved = access_links(snapshot)
+        report["configured_access_links"] = [edge.model_dump(mode="json") for edge in configured]
+        report["unmapped_access_entries"] = unresolved
         report["native_measurements"] = {key: item.values for key, item in snapshot.sections.items()}
         report["execution_history"] = execution or []
+        report["transformation_plans"] = plans or []
         report["audit_trail"] = audit or []
     return report
 
@@ -69,9 +74,35 @@ def _outline(data: dict) -> list[tuple[str, list[tuple[str, str]]]]:
             (item["target"], item["status"]) for item in gaps
         ]))
     if "topology_and_access" in data:
-        series.append(("Directory objects", [(item["kind"] + " · " + item["name"], item["dn"] or "")
-                                               for item in data["topology_and_access"]]))
-        series.append(("Deployment verification", [(item["kind"], item["status"]) for item in data["execution_history"]]))
+        entities = data["topology_and_access"]
+        names = {item["id"]: item["name"] for item in entities}
+        series.extend([
+            ("Directory objects", [(item["kind"] + " · " + item["name"], item["dn"] or "") for item in entities]),
+            ("Observed group membership", [(names[edge["source_id"]], names[edge["target_id"]] + " · " + edge["evidence_id"])
+                                           for edge in data["directory_relationships"] if edge["kind"] == "member_of"]),
+            ("Group Policy settings and links", [
+                (item["name"], str(item["attributes"].get("status", "Unknown")) + " · " + item["evidence"]["id"])
+                for item in entities if item["kind"] == "gpo"
+            ] + [(names[edge["source_id"]], names[edge["target_id"]] + " · " + edge["evidence_id"])
+                 for edge in data["directory_relationships"] if edge["kind"] == "linked_policy"]),
+            ("Configured resource access and delegation", [
+                (names[edge["source_id"]] + " → " + names[edge["target_id"]],
+                 edge["kind"].replace("_", " ") + " · " +
+                 ", ".join(str(edge["attributes"][key]) for key in ("access", "rights", "permission") if key in edge["attributes"]) +
+                 " · " + edge["evidence_id"])
+                for edge in data["configured_access_links"]
+            ] + [("Unmapped entries", str(data["unmapped_access_entries"]))]),
+            ("Transformation plans", [
+                (operation["kind"] + " · " + operation["target"]["path"],
+                 operation["requirement_id"] + " · " + json.dumps(operation["before"], ensure_ascii=False) +
+                 " → " + json.dumps(operation["after"], ensure_ascii=False))
+                for plan in data["transformation_plans"] for operation in plan["operations"]
+            ]),
+            ("Independent deployment verification", [
+                (run["kind"] + " · " + check["status"], check["operation_id"] + " · " + check["evidence_id"])
+                for run in data["execution_history"] for check in (run["verification"] or {}).get("checks", [])
+            ]),
+        ])
     return series
 
 

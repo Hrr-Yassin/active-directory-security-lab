@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -35,6 +36,7 @@ from .reports import render, report_data
 from .service import configuration_digest, current_desired, latest_native, record_snapshot, run_task, schedule, workspace
 from .settings import Profile, Settings, load_settings
 from .storage import Binding, Store, matches, password_hash, token_hash
+from .twin import graph_context
 
 COOKIE = "adie_session"
 TTL = 8 * 3600
@@ -291,6 +293,28 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             snapshot = snapshot_for(conn, current, snapshot_id)
             selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", catalog)) if catalog else None
         return evaluate(snapshot, selected.controls if selected else None)
+
+    @app.get(prefix + "/snapshots/{snapshot_id}/graph-context")
+    def get_graph_context(snapshot_id: str, current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            snapshot = snapshot_for(conn, current, snapshot_id)
+            profile = profile_for(current, snapshot.profile)
+            desired = current_desired(store, conn, current.binding, profile.id)
+        return graph_context(snapshot, desired, profile.scope_dn)
+
+    @app.get(prefix + "/profiles/{profile}/compliance-history")
+    def compliance_history(profile: str, catalog: str | None = None, current: Actor = Depends(require("read"))):
+        chosen = profile_for(current, profile)
+        with store.db() as conn:
+            known = store.list(conn, current.binding, "snapshot", tag=chosen.id, limit=12)
+            selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", catalog)) if catalog else None
+        snapshots = [Snapshot.model_validate(value) for value in reversed(known) if value["mode"] == "native"]
+        return [{
+            "id": snapshot.id, "version": snapshot.version, "collected_at": snapshot.collected_at,
+            "counts": Counter(item.status for item in evaluate(
+                snapshot, selected.controls if selected else None, as_of=snapshot.collected_at,
+            )),
+        } for snapshot in snapshots]
 
     @app.get(prefix + "/catalogs")
     def catalogs(current: Actor = Depends(require("read"))):
@@ -660,10 +684,21 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             snapshot = snapshot_for(conn, current, snapshot_id)
             current_profile = profile_for(current, snapshot.profile)
             desired = current_desired(store, conn, current.binding, snapshot.profile)
-            completed = [t for t in store.tasks(conn, current.binding) if t["kind"] != "discovery" and t["profile"] == snapshot.profile]
+            completed = []
+            plans = []
+            if audience == "internal":
+                plans = store.list(conn, current.binding, "plan", tag=snapshot.profile, limit=12)
+                for task in store.tasks(conn, current.binding, limit=40):
+                    if task["kind"] not in {"apply", "rollback"} or task["profile"] != snapshot.profile:
+                        continue
+                    try:
+                        verification = store.get(conn, current.binding, "verification", task["id"])
+                    except KeyError:
+                        verification = None
+                    completed.append(task | {"receipts": store.receipts(conn, task["id"]), "verification": verification})
             audit = store.audit_history(conn, current.binding) if audience == "internal" else []
         content, content_type = render(report_data(snapshot, audience == "public", desired, current_profile.scope_dn,
-                                                   execution=completed, audit=audit), format)
+                                                   execution=completed, audit=audit, plans=plans), format)
         return Response(content, media_type=content_type,
                         headers={"Content-Disposition": f'attachment; filename="adie-{audience}-report.{format}"'})
 

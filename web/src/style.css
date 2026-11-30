@@ -258,6 +258,9 @@ blockquote p { color: var(--text); margin-top: 4px }
   .app-shell { display: block }.sidebar { position: fixed; inset: 0 auto 0 0; width: 242px; transform: translateX(-100%); transition: transform .18s }
   .sidebar.opened { transform: translateX(0) }.menu-button { display: grid; place-items: center }.nav-scrim { display: block; position: fixed; inset: 0; background: #08152888; z-index: 19 }
   .app-content main,.topbar { padding-inline: 14px }.topbar { height: 58px }.topbar select { min-width: auto; max-width: 145px }
+  .topbar .breadcrumb { min-width: 0; gap: 8px }.breadcrumb > span,.breadcrumb > i { display: none }
+  .breadcrumb strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }.breadcrumb .menu-button { flex-shrink: 0 }
+  .top-actions { flex-shrink: 0; gap: 8px }
   .app-content main { padding-top: 20px }.page-heading { align-items: flex-start; flex-wrap: wrap; margin-bottom: 19px }.page-heading p { font-size: .9rem }
   .columns,.document-grid,.architecture-grid { grid-template-columns: minmax(0,1fr) }.domain-banner { padding: 16px; gap: 13px; min-height: 125px }
   .domain-emblem { width: 49px; height: 49px; flex-basis: 49px }.domain-emblem svg { width: 24px }.domain-right span:not(.badge) { display: none }
