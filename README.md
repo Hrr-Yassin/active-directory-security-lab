@@ -47,13 +47,13 @@ flowchart LR
     Monitor --> Outputs[Console, reports and optional integrations]
 ```
 
-The FastAPI control plane and React console use a single durable SQLite worker. Model inference is optional. Organization and project grants govern uploads, review and execution. Optional OIDC maps verified subjects to existing workspace grants. [Architecture](docs/adie/architecture.md) · [Security](SECURITY.md) · [Integration contracts](docs/adie/integrations.md)
+The FastAPI control plane and React console use a single durable SQLite worker. Optional model inference produces drafts tied to server-selected source excerpts. Organization and project grants govern uploads, review and execution. Optional OIDC maps verified subjects to existing workspace grants. [Architecture](docs/adie/architecture.md) · [Security](SECURITY.md) · [Integration contracts](docs/adie/integrations.md)
 
 ## Measured results
 
 | Campaign | Measured outcome |
 | --- | --- |
-| Bilingual extraction | Across **20** frozen fictional briefs, deterministic extraction achieved **35/36** precision, **35/35** recall, **35/35** source accuracy and **34/35** typed intent correctness. The local model runs fell short of the benchmark target. |
+| Bilingual extraction | Across **20** frozen fictional briefs, deterministic extraction achieved **35/36** precision, **35/35** recall, **35/35** source accuracy and **34/35** typed intent correctness. Both local model trials matched **0/9** labeled requirements on their five-brief subset. |
 | Windows configuration | **5/5** configured controls were independently read back and restored on Server 2022. Separate SMB and LDAPS checks confirmed permitted and denied behavior for fictional identities. |
 | Directory intelligence | **110** objects, **129** observed relationships, **30/31** observed sections and **18/18** independent post-cleanup inventory matches. Native SID collection resolved **89/89** ACL entries in the measured scope. |
 | Operations and recovery | **4/4** scheduled collections finished with partial coverage and zero backlog over **190.6 seconds**. An isolated workspace restore recovered **99/99** application records and **8/8** uploads. |

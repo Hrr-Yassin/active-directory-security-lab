@@ -3,10 +3,11 @@
 ## V3 continuation
 
 - Branch `feature/adie-v3-enterprise-engine` starts from the verified GitHub main, `eba1f821ecaaae8b516335e822d0a56795db9ac4`. The working V2 tree was clean and identical at its feature tip.
-- Follow the V3 campaign in [PROGRESS.md](PROGRESS.md). The immediate work is bilingual extraction, typed proposals and supported native pilot operations. Keep workstation licensing, effective policy, a second native environment and greenfield promotion gated on actual prerequisites.
+- The V3 acceptance checkpoint is in [PROGRESS.md](PROGRESS.md). The interrupted Python run exited with status 143. The saved full run passed 61/61 before the source-citation change, and the focused resumption run passed 25/25 afterward.
 - The existing Python environment is under `.local-lab/adie-venv`. Use authorized credential references and save raw Windows and browser captures in private runtime storage.
 - The V3 pilots restored all five Windows controls and removed their disposable objects. Separate SMB and LDAPS checks confirmed expected allow and deny behavior. The post-cleanup native check matched 18/18 baseline facts. Live API execution through a distinct enrolled Windows writer remains a qualification step.
 - Use `python -m tools.document_benchmark` to reproduce the fictional document benchmark. Use `python -m adie backup-workspace` and `restore-workspace` for an isolated recovery check. The backup includes referenced uploads and excludes runtime settings and secret files.
+- Two held-out local model runs matched 0/9 labeled requirements each. After the citation transport change, a separate French and English smoke test produced two source-linked drafts with 0/2 correct typed interpretations. Keep deterministic and model measurements separate when extending acceptance.
 - GitHub delivery uses the reviewed V3 report, machine-readable validation and the browser gallery. Further native prerequisites include an approved writer identity, a domain-capable client, a standalone forest target, another forest and scoped peer transport. The full scope and evidence are in the [V3 report](docs/adie/v3-acceptance.md).
 
 ## V2 evidence and recovery

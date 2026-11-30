@@ -9,7 +9,7 @@ from adie.compliance import Control, ControlException, control_digest, evaluate
 from adie.documents import build_items, extract, parse_document, review_requirement, Review
 from adie.execution import apply, rollback
 from adie.greenfield import GreenfieldDesign, design_plan
-from adie.inference import Candidate, InferenceError, candidate_data
+from adie.inference import Candidate, InferenceError, candidate_data, typed_schema
 from adie.integrations import map_aria_findings
 from adie.ldap_directory import DirectoryError
 from adie.models import Approval, DesiredState, ObjectRef, Relationship, WindowsControl, WindowsState, utcnow
@@ -163,6 +163,25 @@ def test_model_cannot_propose_an_unsourced_directory_target():
     )
     with pytest.raises(InferenceError, match="PROVIDER_UNVERIFIED_TARGET"):
         candidate_data(item, source, source.segments[0])
+
+
+def test_model_citations_use_server_owned_excerpts_and_keep_native_guards():
+    source = parse_document("typed.txt", "Créez l’unité d’organisation Stock.".encode())
+    item = Candidate(source_id="s1", clarifications=[],
+                     intent={"type": "object", "target": {"kind": "ou", "path": "Stock"}})
+    intent, citation = candidate_data(item, source, source.segments[0])
+    assert intent.target.path == "Stock"
+    assert citation.reference == "line 1" and citation.language == "fr"
+    assert citation.start == 0 and citation.end == len(source.segments[0].text)
+    assert citation.document_sha256 == source.sha256
+    fields = typed_schema(["s1"])["$defs"]["TypedCandidate"]["properties"]
+    assert fields["source_id"]["enum"] == ["s1"] and "source_quote" not in fields
+    conditional = parse_document("optional.txt", b"Create the organizational unit Stock only if approved.")
+    with pytest.raises(InferenceError, match="PROVIDER_CONDITIONAL_TARGET"):
+        candidate_data(item, conditional, conditional.segments[0])
+    redacted = parse_document("redacted.txt", b"Review directory identity stock@example.com.")
+    with pytest.raises(InferenceError, match="PROVIDER_UNVERIFIED_TARGET"):
+        candidate_data(item, redacted, redacted.segments[0])
 
 
 def test_aria_import_uses_current_human_review_and_opaque_references():

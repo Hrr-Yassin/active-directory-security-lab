@@ -273,6 +273,25 @@
       "model": "qwen3.5:0.8b",
       "protocol": "ollama"
     },
+    "server_owned_source_smoke": {
+      "model": "qwen3.5:0.8b",
+      "protocol": "ollama",
+      "corpus": "one new fictional bilingual document outside the held-out benchmark",
+      "documents": 1,
+      "expected_requirements": 2,
+      "drafts": 2,
+      "cited_excerpts": 2,
+      "correct_typed_intents": 0,
+      "latency_seconds": 32.944,
+      "usage": {
+        "attempts": 1,
+        "tokens": 502,
+        "cost_micros": 0,
+        "estimated_attempts": 0,
+        "duration_ms": 32873,
+        "completed": 1
+      }
+    },
     "after_browser_qa_regression": {
       "totals": {
         "documents": 20,
@@ -654,6 +673,14 @@
       "errors": 0,
       "skipped": 0,
       "elapsed_seconds": 17.452
+    },
+    "python_resume_targeted": {
+      "suite": ["tests/test_v3_enterprise.py", "tests/test_api.py"],
+      "tests": 25,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "elapsed_seconds": 15.157
     },
     "typescript_and_frontend_build": "PASSED",
     "windows_powershell_syntax": {
