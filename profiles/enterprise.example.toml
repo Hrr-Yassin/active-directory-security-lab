@@ -1,0 +1,29 @@
+root = ".adie"
+origin = "https://identity.example.org"
+secure_cookies = true
+frontend = "web/dist"
+
+[[projects]]
+organization = "enterprise"
+project = "directory"
+
+[[projects.profiles]]
+id = "primary-domain"
+label = "Primary Active Directory"
+expected_domain = "ad.example.org"
+expected_forest = "ad.example.org"
+approved_endpoints = ["dc1.ad.example.org"]
+collection_depth = "subtree"
+query_limit = 5000
+delegation_bases = ["OU=Managed,DC=ad,DC=example,DC=org"]
+scope_dn = "OU=Managed,DC=ad,DC=example,DC=org"
+interval_seconds = 900
+
+[projects.profiles.endpoint]
+host = "dc1.ad.example.org"
+username = 'EXAMPLE\directory-reader'
+credential_ref = "primary-directory-reader"
+port = 5986
+auth = "negotiate"
+tls = true
+timeout = 20

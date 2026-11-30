@@ -1,0 +1,185 @@
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from pydantic import ValidationError
+
+from adie.analysis import answer
+from adie.compliance import evaluate
+from adie.discovery import RawInventory, normalize, parent_dn
+from adie.execution import apply, approval_error, rollback
+from adie.ldap_directory import DirectoryError, DirectoryObject
+from adie.models import Approval, Entity, MembershipIntent, ObjectIntent, ObjectRef, Relationship, Visibility, utcnow
+from adie.planning import compare, compare_snapshots, compile_plan, managed_dn, simulate
+
+
+@pytest.mark.parametrize("domain, parent, role", [
+    ("atelier.example", "Berlin", "Archivists"),
+    ("south.example.net", "Field", "Site-Operators"),
+])
+def test_greenfield_logical_rehearsal(topology, desired_state, domain, parent, role):
+    snapshot, scope, _, _ = topology(domain)
+    ou = ObjectRef(kind="ou", path=parent)
+    group = ObjectRef(kind="group", path=f"{parent}/{role}")
+    user = ObjectRef(kind="user", path=f"{parent}/Onboarding01")
+    desired = desired_state(snapshot.profile, ObjectIntent(target=ou), ObjectIntent(target=group),
+                            ObjectIntent(target=user, disabled=True), MembershipIntent(member=user, group=group, present=True))
+    plan = compile_plan(snapshot, desired, scope, "operator")
+    assert not plan.blockers
+    assert [op.kind for op in plan.operations] == ["create", "create", "create", "member"]
+    assert plan.operations[3].dependencies == sorted(op.id for op in plan.operations[1:3])
+    second = compile_plan(snapshot, desired, scope, "operator")
+    assert plan.operations == second.operations
+    assert {user.name} == set(simulate(snapshot, plan).affected_users)
+    assert managed_dn(user, scope).endswith(scope)
+
+
+def test_partial_membership_evidence_is_evaluated_per_group(topology, desired_state):
+    snapshot, scope, observe, entity = topology()
+    user = ObjectRef(kind="user", path="Tester")
+    group = ObjectRef(kind="group", path="Reviewers")
+    entity(user, "user-1", {"primary_group_rid": 513}, "S-1-5-21-10-20-30-1201")
+    entity(group, "group-1", sid="S-1-5-21-10-20-30-1202")
+    desired = desired_state(snapshot.profile, MembershipIntent(member=user, group=group, present=True))
+
+    observe("membership", {"unresolved_relationships": 1}, Visibility.PARTIALLY_OBSERVED)
+    assert compare(snapshot, desired, scope)[0].status == "UNKNOWN"
+    assert not compile_plan(snapshot, desired, scope, "operator").operations
+
+    observe("membership", {"direct_observed_groups": ["group-1"]}, Visibility.PARTIALLY_OBSERVED)
+    assert compare(snapshot, desired, scope)[0].status == "DIFFERENT"
+    assert compile_plan(snapshot, desired, scope, "operator").operations[0].kind == "member"
+
+    retain = desired_state(snapshot.profile, MembershipIntent(member=user, group=group, present=True, require_existing=True))
+    assert not compile_plan(snapshot, retain, scope, "operator").operations
+    assert "Existing membership required" in compile_plan(snapshot, retain, scope, "operator").blockers[0]
+
+
+def test_missing_offboard_target_never_creates_an_account(topology, desired_state):
+    snapshot, scope, _, _ = topology()
+    ref = ObjectRef(kind="user", path="Former")
+    desired = desired_state(snapshot.profile, ObjectIntent(target=ref, disabled=True, require_existing=True))
+    assert compare(snapshot, desired, scope)[0].status == "MISSING"
+    plan = compile_plan(snapshot, desired, scope, "operator")
+    assert not plan.operations
+    assert "Existing account required" in plan.blockers[0]
+
+
+def test_observed_and_unavailable_audit_drift(topology):
+    before, _, observe, _ = topology()
+    observe("host.audit", {"policy": 3})
+    after = before.model_copy(deep=True)
+    after.sections["host.audit"].values["policy"] = 1
+    changes = compare_snapshots(before, after)
+    assert changes[0]["change"] == "SETTING_CHANGED"
+    assert changes[0]["fields"] == ["policy"]
+    after.sections["host.audit"].evidence.visibility = Visibility.ACCESS_DENIED
+    assert compare_snapshots(before, after)[0]["change"] == "VISIBILITY_CHANGED"
+
+
+def test_missing_evidence_is_unknown(topology):
+    snapshot, _, observe, _ = topology()
+    observe("authentication", {"machine_account_quota": 0}, Visibility.ACCESS_DENIED)
+    control = next(item for item in evaluate(snapshot) if item.id == "C04")
+    assert control.status == "UNKNOWN"
+    assert control.observed == {"authentication/machine_account_quota": None}
+
+
+def test_native_records_reject_duplicate_guids_and_parse_escaped_dns():
+    assert parent_dn(r"CN=Cal\, Team,OU=People,DC=atelier,DC=example") == "OU=People,DC=atelier,DC=example"
+    raw = {
+        "source": "dc.atelier.example", "captured_at": utcnow(), "domain": "atelier.example",
+        "base_dn": "DC=atelier,DC=example",
+        "sections": {"user": {"method": "fixture", "status": "OBSERVED", "values": {}}},
+        "entities": [
+            {"section": "user", "id": "duplicate", "name": "Person1", "kind": "user"},
+            {"section": "user", "id": "DUPLICATE", "name": "Person2", "kind": "user"},
+        ],
+        "links": [],
+    }
+    with pytest.raises(ValueError, match="Duplicate"):
+        normalize("directory", RawInventory.model_validate(raw))
+
+
+def test_controller_question_uses_controller_records(topology):
+    snapshot, _, observe, _ = topology()
+    observe("controller", {"count": 1})
+    evidence = snapshot.sections["controller"].evidence
+    snapshot.entities.extend([
+        Entity(id="ou", kind="ou", name="Domain Controllers", evidence=evidence),
+        Entity(id="dc", kind="controller", name="DC-01", evidence=evidence),
+    ])
+    result = answer(snapshot, "Which domain controllers are present?", [])
+    assert len(result.facts) == 1 and "DC-01" in result.facts[0]["observed"]
+    assert result.facts[0]["evidence_id"] == evidence.id
+
+
+class DirectoryFixture:
+    def __init__(self, scope):
+        self.scope = scope
+        self.items = {}
+        self.writes = 0
+
+    def check_scope(self, scope, guid):
+        if scope != self.scope or guid != "scope-guid":
+            raise DirectoryError("OUTSIDE_MANAGED_SCOPE")
+
+    def read(self, dn):
+        return self.items.get(dn)
+
+    def describe(self, dn, value):
+        self.writes += 1
+        current = self.items[dn]
+        self.items[dn] = replace(current, description=value, revision=str(self.writes))
+
+
+@pytest.fixture
+def sealed(topology, desired_state):
+    snapshot, scope, _, entity = topology()
+    target = ObjectRef(kind="ou", path="Design")
+    entity(target, "target-1", {"description": "before"})
+    state = desired_state(snapshot.profile, ObjectIntent(target=target, description="after"))
+    plan = compile_plan(snapshot, state, scope, "operator")
+    now = utcnow()
+    approval = Approval(plan_id=plan.id, plan_digest=plan.digest, requester="operator", approver="reviewer",
+                        action="apply", approved_at=now - timedelta(seconds=1), expires_at=now + timedelta(minutes=1))
+    directory = DirectoryFixture(scope)
+    dn = managed_dn(target, scope)
+    directory.items[dn] = DirectoryObject("target-1", "ou", "before", "base")
+    return plan, approval, directory, dn
+
+
+@pytest.mark.parametrize("change, result", [
+    ({"expires_at": utcnow() - timedelta(seconds=1)}, "APPROVAL_EXPIRED"),
+    ({"approver": "operator"}, "APPROVAL_BINDING_INVALID"),
+    ({"plan_digest": "different"}, "APPROVAL_BINDING_INVALID"),
+    ({"action": "rollback"}, "APPROVAL_BINDING_INVALID"),
+])
+def test_approval_boundary(sealed, change, result):
+    plan, approval, directory, _ = sealed
+    status, detail = apply(directory, plan, approval.model_copy(update=change), "run", lambda r: None, lambda op: True)
+    assert (status, detail) == ("DENIED", result)
+    assert not directory.writes
+
+
+def test_apply_rollback_and_stale_precondition(sealed):
+    plan, approval, directory, dn = sealed
+    receipts = []
+    assert apply(directory, plan, approval, "apply", receipts.append, lambda op: True)[0] == "COMPLETED"
+    assert directory.read(dn).description == "after"
+    assert apply(directory, plan, approval, "repeat", receipts.append, lambda op: True) == (
+        "DENIED", "LIVE_PRECONDITION_CHANGED")
+    inverse = approval.model_copy(update={"action": "rollback"})
+    assert rollback(directory, plan, inverse, receipts, "rollback", lambda r: None, lambda op: True)[0] == "ROLLED_BACK"
+    assert directory.read(dn).description == "before"
+
+
+def test_cancel_before_native_write(sealed):
+    plan, approval, directory, _ = sealed
+    assert apply(directory, plan, approval, "cancel", lambda receipt: None, lambda op: False)[0] == "CANCELLED"
+    assert not directory.writes
+
+
+def test_scope_relative_path_rejects_absolute_dn():
+    with pytest.raises(ValidationError):
+        ObjectRef(kind="user", path="CN=External,DC=atelier,DC=example")

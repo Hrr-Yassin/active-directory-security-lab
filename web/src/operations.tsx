@@ -1,0 +1,243 @@
+import { useEffect, useState } from 'react'
+import { BookOpenCheck, CalendarClock, ChevronRight, Download, FileBarChart, History, MessageSquareText, Search, Send, ShieldCheck } from 'lucide-react'
+import { date, human, json, projectPath, request } from './api'
+import type { Answer, Change, CompliancePoint, Control, Profile, ProviderStatus, Session, Snapshot, Workspace } from './api'
+import { Badge, Callout, Empty, EvidenceLink, Modal, Panel, problem, Wait } from './ui'
+import type { Notify, ShowEvidence } from './ui'
+export function Compliance({ project, snapshot, controls, show, notify }: {
+  project: string; snapshot: Snapshot; controls: Control[]; show: ShowEvidence; notify: Notify
+}) {
+  const [filter, setFilter] = useState('all')
+  const [search, setSearch] = useState('')
+  const [detail, setDetail] = useState<Control | null>(null)
+  const [catalogs, setCatalogs] = useState<{name: string}[]>([])
+  const [catalog, setCatalog] = useState('')
+  const [custom, setCustom] = useState<Control[] | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [history, setHistory] = useState<CompliancePoint[] | null>(null)
+  const [historyError, setHistoryError] = useState('')
+  useEffect(() => {
+    void request<{name:string}[]>(projectPath(project,'/catalogs')).then(setCatalogs).catch(e => notify(problem(e),'danger'))
+  }, [project])
+  useEffect(() => {
+    if (!catalog) { setCustom(null);return }
+    void request<Control[]>(projectPath(project, `/snapshots/${snapshot.id}/compliance?catalog=${encodeURIComponent(catalog)}`))
+      .then(setCustom).catch(e => notify(problem(e),'danger'))
+  }, [project, catalog, snapshot.id])
+  useEffect(() => {
+    let active = true
+    setHistory(null);setHistoryError('')
+    if (historyOpen) {
+      const query = catalog ? '?catalog=' + encodeURIComponent(catalog) : ''
+      void request<CompliancePoint[]>(projectPath(project, `/profiles/${snapshot.profile}/compliance-history${query}`))
+        .then(result => { if (active) setHistory(result) })
+        .catch(error => { if (active) setHistoryError(problem(error)) })
+    }
+    return () => { active = false }
+  }, [project, catalog, snapshot.profile, snapshot.id, historyOpen])
+  const source = custom ?? controls
+  const states = ['COMPLIANT', 'NON_COMPLIANT', 'UNKNOWN', 'NOT_TESTED', 'NOT_APPLICABLE']
+  const rows = source.filter(item => (filter === 'all' || filter === item.status) && `${item.id} ${item.title}`.toLowerCase().includes(search.toLowerCase()))
+  return <div className="stack">
+    <div className="tiles compact-tiles">{states.map(status => <button key={status} className="tile" onClick={() => setFilter(filter === status ? 'all' : status)}>
+      <Badge value={status} /><div className="tile-metric">{source.filter(item => item.status === status).length}</div>
+    </button>)}</div>
+    <Panel title="Compliance history" caption="The selected baseline evaluated at the time of each native capture."
+      action={<button className="secondary" onClick={() => setHistoryOpen(!historyOpen)}>{historyOpen ? 'Hide history' : 'View history'}</button>}>
+      {historyOpen && (historyError ? <Callout tone="danger">{historyError}</Callout> : !history ? <Wait label="Loading compliance history" /> :
+        !history.length ? <Empty title="No native snapshots" detail="Historical compliance requires native directory evidence." /> :
+        <div className="table-scroll"><table><thead><tr><th>Snapshot · UTC</th>{states.map(status => <th key={status}>{human(status)}</th>)}</tr></thead>
+          <tbody>{history.map(point => <tr key={point.id}><td>v{point.version} · {date(point.collected_at, true)}</td>
+            {states.map(status => <td key={status}>{point.counts[status] ?? 0}</td>)}</tr>)}</tbody></table></div>)}
+    </Panel>
+    <Panel title="Baseline controls" caption={`Snapshot v${snapshot.version} · ${source.length} control definitions`}
+      action={<select aria-label="Baseline catalog" value={catalog} onChange={e => setCatalog(e.target.value)}><option value="">ADIE core baseline</option>
+        {catalogs.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select>}>
+      <div className="table-toolbar"><label className="search"><Search size={17} /><input value={search} placeholder="Search control IDs or titles" onChange={e => setSearch(e.target.value)} /></label>
+        <select aria-label="Control state" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All states</option>
+          {states.map(item => <option key={item} value={item}>{human(item)}</option>)}</select></div>
+      {!rows.length ? <Empty title="No matching controls" detail="Choose another baseline, state, or search term." /> :
+        <div className="table-scroll"><table><thead><tr><th>Control</th><th>Applies to</th><th>Severity</th><th>Result</th><th>Evidence</th></tr></thead>
+          <tbody>{rows.map(item => <tr key={item.id}><td><button className="text-button" onClick={() => setDetail(item)}>{item.title}</button>
+            <small>{item.id}</small></td><td>{human(item.scope)}</td><td><Badge value={item.severity} /></td><td><Badge value={item.status} /></td>
+            <td>{item.evidence_id ? <EvidenceLink id={item.evidence_id} show={show} /> : 'Not recorded'}</td></tr>)}</tbody>
+        </table></div>}
+    </Panel>
+    {detail && <Modal title={detail.title} close={() => setDetail(null)}><div className="stack compact">
+      <div className="inline-actions"><span className="mono">{detail.id}</span><Badge value={detail.status} /></div><p>{detail.description}</p>
+      <pre>{JSON.stringify({expected: detail.expected, observed: detail.observed}, null, 2)}</pre>
+      <p><strong>Recommended verification</strong> {detail.recommendation}</p><Callout>{detail.limitation}</Callout>
+      <a href={detail.source} target="_blank" rel="noreferrer">Open baseline reference</a>
+    </div></Modal>}
+  </div>
+}
+export function DriftView({ project, workspace, show, notify }: { project: string; workspace: Workspace; show: ShowEvidence; notify: Notify }) {
+  const [selected, setSelected] = useState('')
+  const [prior, setPrior] = useState('')
+  const [later, setLater] = useState('')
+  const [history, setHistory] = useState<Change[] | null>(null)
+  const active = workspace.drift.find(item => item.id === selected) ?? workspace.drift[0]
+  const value = history ?? active?.changes ?? []
+  const names = new Map(workspace.snapshot?.entities.map(item => [item.id, item.name]))
+  async function compare() {
+    try { setHistory(await request<Change[]>(projectPath(project, `/snapshots/${later}/changes?previous=${prior}`))) }
+    catch (e) { notify(problem(e), 'danger') }
+  }
+  return <div className="stack">
+    <div className="columns">
+      <Panel title="Drift timeline" caption="Directory changes and desired-state gaps"><div className="source-list">
+        {workspace.drift.length ? workspace.drift.map(event => <button className={'source-button ' + (active?.id === event.id ? 'active' : '')} key={event.id}
+          onClick={() => { setSelected(event.id);setHistory(null) }}><span className="row-icon"><History size={18} /></span><span><strong>{date(event.at)} UTC</strong>
+          <small>{event.changes.length} changes · {event.requirements.length} requirement gaps</small></span><Badge value={event.severity} /></button>) :
+          <Empty title="No drift recorded" detail="Run discovery again after a change to obtain a historical comparison." />}
+      </div></Panel>
+      <Panel title="Historical comparison" caption="Inspect any two snapshots from the same profile."><div className="panel-body stack compact">
+        <label>Earlier snapshot<select value={prior} onChange={e => setPrior(e.target.value)}><option value="">Select snapshot</option>{workspace.snapshots.map(item =>
+          <option key={item.id} value={item.id}>v{item.version} · {human(item.mode)} · {date(item.collected_at, true)}</option>)}</select></label>
+        <label>Later snapshot<select value={later} onChange={e => setLater(e.target.value)}><option value="">Select snapshot</option>
+          {workspace.snapshots.map(item => <option key={item.id} value={item.id}>v{item.version} · {human(item.mode)} · {date(item.collected_at, true)}</option>)}</select></label>
+        <button className="secondary" onClick={compare} disabled={!prior || !later || prior === later}>Compare snapshots</button>
+      </div></Panel>
+    </div>
+    <Panel title={history ? 'Snapshot changes' : 'Recorded configuration drift'} caption={active && !history ? active.recommendation : undefined}>
+      {!value.length ? <Empty title="No object changes in this comparison" detail="Desired-state divergence, if present, is shown below." /> :
+        <div className="table-scroll"><table><thead><tr><th>Change</th><th>Object</th><th>Fields or relationship</th><th>Evidence</th></tr></thead><tbody>
+          {value.map((item, i) => <tr key={i}><td><Badge value={item.change} /></td><td>{names.get(item.object) ?? item.object}
+            {item.target && <small>{names.get(item.target) ?? item.target}</small>}</td><td>{item.fields.join(', ') || '—'}</td>
+            <td>{item.evidence.map(id => <EvidenceLink key={id} id={id} show={show} />)}</td></tr>)}
+        </tbody></table></div>}
+    </Panel>
+    {!history && !!active?.requirements.length && <Panel title="Desired-state deviations">
+      <div className="table-scroll"><table><thead><tr><th>Target</th><th>Requirement</th><th>Result</th><th>Evidence</th></tr></thead><tbody>
+        {active.requirements.map(item => <tr key={item.requirement_id}><td>{item.target}</td><td>{item.requirement_id}</td>
+          <td><Badge value={item.status} /></td><td>{item.evidence_ids.map(id => <EvidenceLink key={id} id={id} show={show} />)}</td></tr>)}
+      </tbody></table></div></Panel>}
+  </div>
+}
+export function Assistant({ project, snapshot, show, capable }: { project: string; snapshot: Snapshot; show: ShowEvidence; capable: (action: string) => boolean }) {
+  const [question, setQuestion] = useState('')
+  const [history, setHistory] = useState<{ question: string; answer: Answer }[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function ask(query: string) {
+    if (!query.trim() || busy) return
+    setBusy(true);setError('');setQuestion('')
+    try {
+      const res = await request<Answer>(projectPath(project, '/assistant'), json('POST', { text: query, snapshot_id: snapshot.id }))
+      setHistory(value => [{ question: query, answer: res }, ...value])
+    } catch (e) { setError(problem(e)) }
+    finally { setBusy(false) }
+  }
+  return <div className="assistant-grid">
+    <Panel title="Directory evidence assistant" caption={`Grounded retrieval · snapshot v${snapshot.version}`}>
+      <div className="panel-body stack">
+        {!history.length && !busy && <Empty title="Ask about the directory" detail="Explore topology, membership, policies and source evidence." />}
+        {history.map((entry, index) => <article className="answer" key={index}><div className="question"><MessageSquareText size={19} /><strong>{entry.question}</strong></div>
+          <div className="answer-body"><h3>{entry.answer.summary}</h3>
+            {entry.answer.facts.map((fact, i) => <div className="answer-fact" key={i}><strong>{String(fact.observed ?? fact.approved_requirement ?? 'Evidence')}</strong>
+              {!!fact.visibility && <Badge value={String(fact.visibility)} />}
+              {!!fact.values && <pre>{JSON.stringify(fact.values, null, 2)}</pre>}
+              {!!fact.calculated_members && <p>Calculated members · {(fact.calculated_members as string[]).join(', ') || 'None observed'}</p>}
+              {!!fact.calculated_groups && <p>Calculated groups · {(fact.calculated_groups as string[]).join(', ') || 'None observed'}</p>}
+              {typeof fact.evidence_id === 'string' && <EvidenceLink id={fact.evidence_id} show={show} />}</div>)}
+            {entry.answer.limitations.map(limit => <Callout key={limit}>{limit}</Callout>)}
+          </div></article>)}
+        {busy && <Wait label="Searching recorded evidence" />}{error && <Callout tone="danger">{error}</Callout>}
+        <form className="assistant-input" onSubmit={e => { e.preventDefault();void ask(question) }}><input aria-label="Ask a directory question" placeholder="Ask about the observed infrastructure" value={question}
+          maxLength={800} disabled={!capable('assistant')} onChange={e => setQuestion(e.target.value)} />
+          <button className="primary" disabled={!capable('assistant') || busy || !question.trim()}><Send size={17} /> Ask</button></form>
+      </div>
+    </Panel>
+    <Panel title="Suggested questions" caption="Searches stay within this project."><div className="panel-body mini-list">
+      {['Which domain controllers are present?', 'Show directory password and lockout policy', 'Which services show Wazuh or Sysmon?', 'How many groups and users are observed?'].map(q =>
+        <button className="source-button" disabled={!capable('assistant') || busy} key={q} onClick={() => void ask(q)}><span>{q}</span><ChevronRight size={16} /></button>)}</div>
+      <div className="panel-body"><Callout>Responses cite recorded evidence. The assistant has no directory execution capability.</Callout></div>
+    </Panel>
+  </div>
+}
+export function Reports({ project, snapshot, canReport }: {project: string; snapshot: Snapshot; canReport: boolean}) {
+  const [audience, setAudience] = useState('public')
+  const [showPreview, setShowPreview] = useState(false)
+  const [preview, setPreview] = useState('')
+  const [error, setError] = useState('')
+  function reportUrl(format: string) { return projectPath(project, `/reports/${snapshot.id}?format=${format}&audience=${audience}`) }
+  useEffect(() => {
+    if (!showPreview) return
+    setError('');setPreview('')
+    void request<string>(reportUrl('html')).then(setPreview).catch(e => setError(problem(e)))
+  }, [project, audience, snapshot.id, showPreview])
+  return <div className="stack">
+    <Panel title="Architecture and posture report" caption={`Generated from snapshot v${snapshot.version} · ${date(snapshot.collected_at)} UTC`}>
+      <div className="panel-body stack">
+        <div className="entity-heading"><span className="report-icon"><FileBarChart size={29} /></span><div><h3>Enterprise directory assessment</h3>
+          <p>Inventory, relationships, control results, coverage and configuration gaps.</p></div></div>
+        <div className="split-toolbar"><label>Report audience<select value={audience} onChange={e => setAudience(e.target.value)}><option value="public">Public summary</option>
+          <option value="internal">Internal technical report</option></select></label>
+          <button className="primary" disabled={!canReport} onClick={() => setShowPreview(true)}><BookOpenCheck size={17} /> Generate preview</button></div>
+        {audience === 'internal' && <Callout tone="warning">Internal reports include project topology and identity evidence.</Callout>}
+        {canReport && <div className="report-formats">{['html','pdf','json','csv','yaml'].map(format => <a href={reportUrl(format)} className="secondary" key={format}><Download size={16} /> {format.toUpperCase()}</a>)}</div>}
+      </div>
+    </Panel>
+    {showPreview && <Panel title="Generated report">{error ? <Callout tone="danger">{error}</Callout> : preview ?
+      <iframe title="Architecture report preview" sandbox="" srcDoc={preview} className="report-preview" /> : <Wait />}</Panel>}
+  </div>
+}
+export function Settings({ profile, session, project, capable, notify }: {
+  profile: Profile | undefined; session: Session; project: string; capable: (action: string) => boolean; notify: Notify
+}) {
+  const [catalog, setCatalog] = useState('')
+  const [provider, setProvider] = useState<ProviderStatus | null>(null)
+  const [consent, setConsent] = useState(false)
+  const [probing, setProbing] = useState(false)
+  useEffect(() => {
+    setProvider(null)
+    setConsent(false)
+    if (capable('assistant')) {
+      void request<ProviderStatus>(projectPath(project, '/inference/status')).then(setProvider)
+        .catch(error => notify(problem(error), 'danger'))
+    }
+  }, [project])
+  async function probe() {
+    setProbing(true)
+    try {
+      const result = await request<{ available: boolean }>(projectPath(project, '/inference/probe'), {
+        ...json('POST', { consent }), signal: AbortSignal.timeout(65_000),
+      })
+      notify(result.available ? 'Configured model is reachable' : 'Configured model is unavailable', result.available ? 'success' : 'danger')
+    } catch (error) { notify(problem(error), 'danger') }
+    finally { setProbing(false); setConsent(false) }
+  }
+  async function save() {
+    try { await request(projectPath(project,'/catalogs'),json('POST',JSON.parse(catalog)));setCatalog('');notify('Custom baseline added','success') }
+    catch (e) { notify(problem(e), 'danger') }
+  }
+  return <div className="stack"><div className="columns">
+    <Panel title="Infrastructure profile" caption="Managed by the service operator"><div className="panel-body">
+      {profile ? <dl className="facts"><dt>Profile</dt><dd>{profile.label}</dd><dt>Domain</dt><dd>{profile.domain}</dd>
+        <dt>Managed write scope</dt><dd>{profile.scope ?? 'No write scope configured'}</dd><dt>Execution connector</dt><dd>{profile.execution ? 'Certificate-validated LDAPS' : 'Unavailable'}</dd>
+        <dt>Drift interval</dt><dd>{profile.poll_seconds ? `${profile.poll_seconds} seconds` : 'Manual discovery'}</dd></dl> :
+        <Empty title="No profile configured" detail="Load an approved infrastructure profile in the service configuration." />}
+    </div></Panel>
+    <Panel title="Access and integrations" caption="Project-specific permissions"><div className="panel-body stack compact">
+      <dl className="facts"><dt>Organization</dt><dd>{session.organization}</dd><dt>Project</dt><dd>{project}</dd><dt>Current role</dt><dd>{human(session.projects[project])}</dd></dl>
+      <div className="inline-actions"><Badge value="Scoped sessions" /><Badge value="Independent approvals" /></div>
+      <Callout>External event and evidence routes require integration permissions.</Callout>
+    </div></Panel></div>
+    {capable('assistant') && <Panel title="Model provider" caption="Requirement suggestions and provider usage">
+      {provider?.configured ? <div className="panel-body stack compact">
+        <dl className="facts"><dt>Provider</dt><dd>{provider.provider} · {provider.model}</dd>
+          <dt>Mode</dt><dd>{human(provider.mode)}</dd><dt>Tokens today</dt><dd>{provider.usage.tokens} / {provider.daily_tokens}</dd>
+          <dt>Cost today</dt><dd>${(provider.usage.cost_micros / 1_000_000).toFixed(4)} USD</dd>
+          <dt>Attempts</dt><dd>{provider.usage.attempts} · {provider.usage.estimated_attempts} estimated</dd></dl>
+        <div className="inline-actions">
+          {provider.mode === 'remote' && <label className="check"><input type="checkbox" checked={consent}
+            onChange={e => setConsent(e.target.checked)} /> I approve checking the remote provider.</label>}
+          <button className="secondary" onClick={probe} disabled={probing || (provider.mode === 'remote' && !consent)}>Check availability</button>
+        </div>
+      </div> : <div className="panel-body"><p>Configure a provider to generate suggestions from reviewed document excerpts.</p></div>}
+    </Panel>}
+    {capable('publish') && <Panel title="Custom baseline" caption="Create a typed catalog with project-specific evidence predicates."><div className="panel-body stack compact">
+      <label>Catalog JSON<textarea rows={5} className="mono" value={catalog} onChange={e => setCatalog(e.target.value)} placeholder='{"name":"enterprise-policy","controls":[…]}' /></label>
+      <button className="secondary" onClick={save} disabled={!catalog.trim()}><ShieldCheck size={16} /> Save catalog</button></div></Panel>}
+  </div>
+}

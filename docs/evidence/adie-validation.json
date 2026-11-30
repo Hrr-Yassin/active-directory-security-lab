@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "captured_on": "2026-11-30",
+  "native": {
+    "directory_entities": 110,
+    "directory_relationships": 129,
+    "dc_evidence_sections": {
+      "OBSERVED": 30,
+      "UNAVAILABLE": 1
+    },
+    "independent_facts": {
+      "checked": 18,
+      "matched_after_cleanup": 18
+    },
+    "temporary_scope_removed": true,
+    "windows_endpoint": {
+      "platform": {
+        "edition": "Core",
+        "caption": "Microsoft Windows 11 Home",
+        "build": "26200",
+        "domain_joined": false
+      },
+      "evidence_sections": {
+        "host.platform": "OBSERVED",
+        "host.network": "OBSERVED",
+        "host.services": "OBSERVED",
+        "host.firewall": "OBSERVED",
+        "host.defender": "OBSERVED",
+        "host.smb": "OBSERVED",
+        "host.lsa": "OBSERVED",
+        "host.audit": "OBSERVED",
+        "host.policy_result": "OBSERVED",
+        "host.laps_effective": "UNAVAILABLE",
+        "host.sysmon": "OBSERVED"
+      }
+    },
+    "collection_failures": {
+      "invalid_credential": {
+        "status": "ACCESS_DENIED",
+        "code": "AUTHENTICATION_FAILED"
+      },
+      "unreachable_service": {
+        "status": "UNAVAILABLE",
+        "code": "TRANSPORT_UNAVAILABLE"
+      },
+      "insufficient_remoting_rights": {
+        "status": "ACCESS_DENIED",
+        "code": "AUTHENTICATION_FAILED"
+      }
+    },
+    "deployment": {
+      "independently_verified": {
+        "VERIFIED": 7
+      },
+      "rollback_verified": {
+        "VERIFIED": 7
+      },
+      "partial_failure_recovery": {
+        "failure_code": "LDAP_68",
+        "completed_before_failure": 1,
+        "reversals_independently_verified": 1
+      },
+      "approved_gate_after_cleanup": "LIVE_CONFIGURATION_GATE_UNSATISFIED"
+    },
+    "drift": {
+      "detection": "MODIFIED",
+      "bound_evidence": 2,
+      "restored": true
+    },
+    "lifecycle": {
+      "joiner": {
+        "independently_verified": 5,
+        "staged_disabled": true
+      },
+      "mover": {
+        "independently_verified": 2
+      },
+      "access_review": {
+        "retained_observed_membership": 1,
+        "writes": 0
+      },
+      "leaver": {
+        "disabled_verified": 1,
+        "revocation_verified": 1
+      }
+    },
+    "soc": {
+      "sent": 1,
+      "received": 1
+    },
+    "elapsed_seconds": {
+      "discovery": [
+        82.7,
+        79.56,
+        53.27,
+        79.97
+      ],
+      "apply": 7.4,
+      "rollback": 7.46
+    }
+  },
+  "document_fixture": {
+    "annotated": 13,
+    "extracted": 13,
+    "correct_source_attribution": 13,
+    "conflicting_statements": 2,
+    "approved": 11,
+    "comparison_before": {
+      "MISSING": 5,
+      "DIFFERENT": 2,
+      "UNSUPPORTED": 4
+    },
+    "comparison_after": {
+      "MATCH": 7,
+      "UNSUPPORTED": 4
+    }
+  },
+  "local_model_trial": {
+    "model": "qwen2.5-coder:1.5b",
+    "duration_seconds": 32.41,
+    "source_linked_drafts": 1,
+    "consent_denial_http": 403,
+    "attempts": 1,
+    "tokens": 455,
+    "cost_micros": 0,
+    "estimated_attempts": 0
+  },
+  "browser": {
+    "engine": "Chromium 158, visible Wayland",
+    "workflow_completed": true,
+    "page_errors": 0,
+    "mobile_navigation": true,
+    "reviewed_captures": 24,
+    "configured_access_links": 21
+  },
+  "local_regression": {
+    "passed": 40,
+    "failed": 0,
+    "python_test_seconds": 14.29,
+    "python_test_peak_kib": 142976,
+    "typescript_build": true,
+    "production_npm_audit_findings": 0
+  }
+}
