@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpenCheck, CalendarClock, ChevronRight, Download, FileBarChart, History, MessageSquareText, Search, Send, ShieldCheck } from 'lucide-react'
 import { date, human, json, projectPath, request } from './api'
-import type { Answer, Change, Control, Profile, Session, Snapshot, Workspace } from './api'
+import type { Answer, Change, Control, Profile, ProviderStatus, Session, Snapshot, Workspace } from './api'
 import { Badge, Callout, Empty, EvidenceLink, Modal, Panel, problem, Wait } from './ui'
 import type { Notify, ShowEvidence } from './ui'
 export function Compliance({ project, snapshot, controls, show, notify }: {
@@ -164,6 +164,27 @@ export function Settings({ profile, session, project, capable, notify }: {
   profile: Profile | undefined; session: Session; project: string; capable: (action: string) => boolean; notify: Notify
 }) {
   const [catalog, setCatalog] = useState('')
+  const [provider, setProvider] = useState<ProviderStatus | null>(null)
+  const [consent, setConsent] = useState(false)
+  const [probing, setProbing] = useState(false)
+  useEffect(() => {
+    setProvider(null)
+    setConsent(false)
+    if (capable('assistant')) {
+      void request<ProviderStatus>(projectPath(project, '/inference/status')).then(setProvider)
+        .catch(error => notify(problem(error), 'danger'))
+    }
+  }, [project])
+  async function probe() {
+    setProbing(true)
+    try {
+      const result = await request<{ available: boolean }>(projectPath(project, '/inference/probe'), {
+        ...json('POST', { consent }), signal: AbortSignal.timeout(65_000),
+      })
+      notify(result.available ? 'Configured model is reachable' : 'Configured model is unavailable', result.available ? 'success' : 'danger')
+    } catch (error) { notify(problem(error), 'danger') }
+    finally { setProbing(false); setConsent(false) }
+  }
   async function save() {
     try { await request(projectPath(project,'/catalogs'),json('POST',JSON.parse(catalog)));setCatalog('');notify('Custom baseline added','success') }
     catch (e) { notify(problem(e), 'danger') }
@@ -178,8 +199,21 @@ export function Settings({ profile, session, project, capable, notify }: {
     <Panel title="Access and integrations" caption="Project-specific permissions"><div className="panel-body stack compact">
       <dl className="facts"><dt>Organization</dt><dd>{session.organization}</dd><dt>Project</dt><dd>{project}</dd><dt>Current role</dt><dd>{human(session.projects[project])}</dd></dl>
       <div className="inline-actions"><Badge value="Scoped sessions" /><Badge value="Independent approvals" /></div>
-      <Callout>Model sharing is disabled by default. External event and evidence routes require explicit integration access.</Callout>
+      <Callout>External event and evidence routes require integration permissions.</Callout>
     </div></Panel></div>
+    {capable('assistant') && <Panel title="Model provider" caption="Requirement suggestions and provider usage">
+      {provider?.configured ? <div className="panel-body stack compact">
+        <dl className="facts"><dt>Provider</dt><dd>{provider.provider} · {provider.model}</dd>
+          <dt>Mode</dt><dd>{human(provider.mode)}</dd><dt>Tokens today</dt><dd>{provider.usage.tokens} / {provider.daily_tokens}</dd>
+          <dt>Cost today</dt><dd>${(provider.usage.cost_micros / 1_000_000).toFixed(4)} USD</dd>
+          <dt>Attempts</dt><dd>{provider.usage.attempts} · {provider.usage.estimated_attempts} estimated</dd></dl>
+        <div className="inline-actions">
+          {provider.mode === 'remote' && <label className="check"><input type="checkbox" checked={consent}
+            onChange={e => setConsent(e.target.checked)} /> I approve checking the remote provider.</label>}
+          <button className="secondary" onClick={probe} disabled={probing || (provider.mode === 'remote' && !consent)}>Check availability</button>
+        </div>
+      </div> : <div className="panel-body"><p>Configure a provider to generate suggestions from reviewed document excerpts.</p></div>}
+    </Panel>}
     {capable('publish') && <Panel title="Custom baseline" caption="Create a typed catalog with project-specific evidence predicates."><div className="panel-body stack compact">
       <label>Catalog JSON<textarea rows={5} className="mono" value={catalog} onChange={e => setCatalog(e.target.value)} placeholder='{"name":"enterprise-policy","controls":[…]}' /></label>
       <button className="secondary" onClick={save} disabled={!catalog.trim()}><ShieldCheck size={16} /> Save catalog</button></div></Panel>}

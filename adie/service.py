@@ -6,8 +6,8 @@ from .auth import CAPABILITIES
 from .compliance import evaluate
 from .discovery import discover, invoke, ConnectorError
 from .execution import approval_error, apply, rollback
-from .ldap_directory import DirectoryError, LdapDirectory, open_ldap
-from .models import Approval, DesiredState, Plan, Receipt, Snapshot, utcnow
+from .ldap_directory import DirectoryError, GROUP_GLOBAL_SECURITY, LdapDirectory, open_ldap
+from .models import Approval, AssertionIntent, DesiredState, Plan, Receipt, Snapshot, utcnow
 from .planning import compare, compare_snapshots, digest, managed_dn
 from .settings import Profile, Settings
 from .storage import Binding, Store
@@ -93,8 +93,7 @@ def independent_checks(store: Store, settings: Settings, profile: Profile, conn,
             targets[dn] = {"dn": dn}
 
     proof = invoke(settings, profile.endpoint, "measure", {
-        "expected_domain": profile.expected_domain, "targets": list(targets.values()),
-        "resource_shares": profile.resource_shares,
+        "expected_domain": profile.expected_domain, "targets": list(targets.values()), "inventory": False,
     })
     raw = {item["dn"].casefold(): item for item in proof["targets"]}
     out = []
@@ -110,8 +109,12 @@ def independent_checks(store: Store, settings: Settings, profile: Profile, conn,
         if current and current["exists"]:
             match op.kind:
                 case "create":
-                    value = {"description": current["description"], "guid": current["guid"]}
-                    expected = {"description": op.after.get("description"), "guid": receipt.object_id}
+                    kind = "ou" if current["kind"].casefold() == "organizationalunit" else current["kind"].casefold()
+                    value = {"kind": kind, "description": current["description"]}
+                    if op.target.kind == "user":
+                        value["enabled"] = not bool(current["uac"] & 2) if type(current["uac"]) is int else None
+                    if op.target.kind == "group":
+                        value["group_type"] = "GlobalSecurity" if current["group_type"] == GROUP_GLOBAL_SECURITY else None
                 case "describe":
                     value = current["description"]
                 case "member":
@@ -187,6 +190,21 @@ def run_task(store: Store, settings: Settings, task: dict):
     if action == "rollback" and (not previous or previous["status"] not in ("COMPLETED", "PARTIAL")):
         finish("DENIED", "RECONCILIATION_REQUIRED")
         return
+    gates = {
+        item.requirement_id: item.intent for item in desired.requirements
+        if isinstance(item.intent, AssertionIntent) and item.intent.deployment_gate
+    } if action == "apply" else {}
+    if gates:
+        live = discover(settings, profile.model_copy(update={"sections": sorted({item.section for item in gates.values()})}))
+        checked = [finding for finding in compare(live, desired, profile.scope_dn) if finding.requirement_id in gates]
+        with store.db(write=True) as conn:
+            store.put(conn, binding, "preflight", task["id"], {
+                "findings": [item.model_dump(mode="json") for item in checked],
+                "observations": {key: value.model_dump(mode="json") for key, value in live.sections.items()},
+            }, tag=profile.id)
+        if any(item.status != "MATCH" for item in checked):
+            finish("DENIED", "LIVE_CONFIGURATION_GATE_UNSATISFIED")
+            return
 
     def journal(receipt):
         store.add_receipt(task["id"], receipt.model_dump(mode="json"))
@@ -218,11 +236,11 @@ def run_task(store: Store, settings: Settings, task: dict):
                 status, reason = "UNKNOWN", "INDEPENDENT_VERIFICATION_MISMATCH"
         except (ConnectorError, ValueError, KeyError, IndexError, AttributeError, TypeError):
             proof = {"checks": [], "status": "UNAVAILABLE", "method": "Windows DirectorySearcher"}
-            reason = "INDEPENDENT_VERIFICATION_UNAVAILABLE"
+            status, reason = "PARTIAL", "INDEPENDENT_VERIFICATION_UNAVAILABLE"
     finish(status, reason, proof=proof)
 
 
-def workspace(store: Store, conn, binding: Binding, profile: Profile | None):
+def workspace(store: Store, conn, binding: Binding, profile: Profile | None, known_snapshot: str | None = None):
     profiles = store.list(conn, binding, "snapshot", tag=profile.id, limit=20) if profile else []
     snapshot = latest_native(store, conn, binding, profile.id) if profile else None
     desired = current_desired(store, conn, binding, profile.id) if profile else None
@@ -234,8 +252,10 @@ def workspace(store: Store, conn, binding: Binding, profile: Profile | None):
         )),
     } for value in profiles]
     plans = store.list(conn, binding, "plan", tag=profile.id, limit=20) if profile else []
+    unchanged = bool(snapshot and snapshot.id == known_snapshot)
     return {
-        "snapshot": snapshot.model_dump(mode="json") if snapshot else None,
+        "snapshot": snapshot.model_dump(mode="json") if snapshot and not unchanged else None,
+        "snapshot_unchanged": unchanged,
         "snapshots": summaries, "desired": desired.model_dump(mode="json") if desired else None,
         "plans": plans,
         "tasks": [task for task in store.tasks(conn, binding) if not profile or task["profile"] == profile.id],

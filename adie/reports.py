@@ -27,7 +27,7 @@ def report_data(snapshot: Snapshot, public: bool, desired: DesiredState | None =
         "inventory": dict(Counter(entity.kind for entity in snapshot.entities)),
         "relationships": dict(Counter(edge.kind for edge in snapshot.relationships)),
         "visibility": {
-            key: {"status": item.evidence.visibility} if public else item.evidence.model_dump(mode="json")
+            key: {"status": item.evidence.visibility.value} if public else item.evidence.model_dump(mode="json")
             for key, item in snapshot.sections.items() if not public or key in PUBLIC_SECTIONS
         },
         "compliance": dict(Counter(item.status for item in posture)),

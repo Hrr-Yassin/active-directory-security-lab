@@ -70,15 +70,46 @@ class Store:
             conn.execute("PRAGMA journal_mode=WAL")
         with self.db(write=True) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                sql = files("adie.migrations").joinpath("001_initial.sql").read_text()
-                # This reviewed migration contains no triggers or SQL string literals with semicolons.
+            migrations = ("001_initial.sql", "002_model_usage.sql")
+            if not 0 <= version <= len(migrations):
+                raise RuntimeError("Unsupported database schema. Restore a compatible backup before starting.")
+            for number, name in enumerate(migrations[version:], version + 1):
+                sql = files("adie.migrations").joinpath(name).read_text()
+                # Migrations contain no triggers or SQL string literals with semicolons.
                 for statement in sql.split(";"):
                     if statement.strip():
                         conn.execute(statement)
-                conn.execute("PRAGMA user_version=1")
-            elif version != 1:
-                raise RuntimeError("Unsupported database schema. Restore a compatible backup before starting.")
+                conn.execute(f"PRAGMA user_version={number}")
+
+    def model_usage(self, conn, binding: Binding, provider: str) -> dict:
+        row = conn.execute("""
+            SELECT COUNT(*) AS attempts,
+                COALESCE(SUM(CASE WHEN input_tokens IS NULL THEN reserved_tokens ELSE input_tokens+output_tokens END),0) AS tokens,
+                COALESCE(SUM(COALESCE(cost_micros,reserved_cost_micros)),0) AS cost_micros,
+                SUM(CASE WHEN input_tokens IS NULL THEN 1 ELSE 0 END) AS estimated_attempts
+            FROM model_usage WHERE organization=? AND project=? AND provider=? AND day=?
+        """, (*binding, provider, utcnow().date().isoformat())).fetchone()
+        return dict(row) | {"estimated_attempts": row["estimated_attempts"] or 0}
+
+    def reserve_model(self, binding: Binding, actor: str, provider: str, tokens: int, cost: int,
+                      token_limit: int, cost_limit: int) -> str | None:
+        with self.db(write=True) as conn:
+            usage = self.model_usage(conn, binding, provider)
+            if usage["tokens"] + tokens > token_limit or usage["cost_micros"] + cost > cost_limit:
+                return None
+            identifier = new_id()
+            conn.execute("""
+                INSERT INTO model_usage(id,organization,project,actor,provider,day,status,reserved_tokens,reserved_cost_micros)
+                VALUES (?,?,?,?,?,?,'RESERVED',?,?)
+            """, (identifier, *binding, actor, provider, utcnow().date().isoformat(), tokens, cost))
+            return identifier
+
+    def finish_model(self, binding: Binding, identifier: str, status: str, *, tokens=None, cost=None):
+        with self.db(write=True) as conn:
+            conn.execute("""
+                UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cost_micros=?
+                WHERE organization=? AND project=? AND id=? AND status='RESERVED'
+            """, (status, *(tokens or (None, None)), cost, *binding, identifier))
 
     def set_user(self, binding: Binding, username: str, password: str | None, role: str):
         with self.db(write=True) as conn:

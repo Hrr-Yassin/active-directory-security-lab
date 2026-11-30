@@ -22,3 +22,5 @@ Use `adie/windows/endpoint.ps1` on the local Windows 11 console and import the p
 ## Greenfield
 
 Fixture rehearsals can validate cyclic dependencies, policy visibility and directory topology without a new Windows VM. Forest creation, promotion, DNS cutover and real multisite replication require separate native infrastructure and acceptance.
+
+For the November 2026 Windows 11 capture, the workstation executed the [USB evidence wrapper](../../tools/win11_media.ps1) from a temporary read-only image. The wrapper wrote the probe JSON to one disposable volume. The volume was detached and the original optical media restored. The imported probe showed a workgroup configuration and confirmed that the existing Wazuh and Sysmon services were running.

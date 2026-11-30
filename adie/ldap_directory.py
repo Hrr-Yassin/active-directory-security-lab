@@ -71,6 +71,10 @@ def verify_tls_peer(connection: Connection, hostname: str) -> None:
 
 @contextmanager
 def open_ldap(endpoint: LdapEndpoint, settings: Settings, *, username=None, password=None) -> Iterator[Connection]:
+    try:
+        credential = password if password is not None else settings.secret(endpoint.credential_ref)
+    except (OSError, ValueError) as exc:
+        raise DirectoryError("LDAP_CREDENTIAL_UNAVAILABLE") from exc
     tls = Tls(
         validate=ssl.CERT_REQUIRED, ca_certs_file=str(endpoint.ca_file) if endpoint.ca_file else None,
         valid_names=[endpoint.host], sni=endpoint.host,
@@ -78,7 +82,7 @@ def open_ldap(endpoint: LdapEndpoint, settings: Settings, *, username=None, pass
     connection = Connection(
         Server(endpoint.address or endpoint.host, port=endpoint.port, use_ssl=True,
                tls=tls, get_info=NONE, connect_timeout=endpoint.timeout),
-        user=username or endpoint.username, password=password if password is not None else settings.secret(endpoint.credential_ref),
+        user=username or endpoint.username, password=credential,
         auto_referrals=False, auto_range=False, read_only=False, receive_timeout=endpoint.timeout,
         return_empty_attributes=False, fast_decoder=False,
     )

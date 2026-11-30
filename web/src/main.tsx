@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowDownToLine, Bell, Boxes, ChevronDown, CircleHelp, ClipboardCheck, FileChartColumn, FileText, FolderTree,
@@ -78,6 +78,8 @@ function App() {
   const [dark,setDark] = useState(localStorage.getItem('adie-theme') === 'dark')
   const [navOpen,setNavOpen] = useState(false)
   const [busy,setBusy] = useState(false)
+  const currentSnapshot = useRef<Snapshot | null>(null)
+  const refreshSequence = useRef(0)
   const notify = useCallback((message:string,tone:'success'|'danger'='success') => setNotice({message,tone}),[])
   const navigate = (page:string) => { window.location.hash = page;setNavOpen(false) }
   const toggle = () => setDark(value => !value)
@@ -101,13 +103,28 @@ function App() {
   useEffect(signin,[signin])
   const refresh = useCallback(() => {
     if (!project || !session) return
-    const path = projectPath(project,'/workspace' + (profile ? '?profile=' + encodeURIComponent(profile) : ''))
+    const serial = ++refreshSequence.current
+    const parameters = new URLSearchParams()
+    if (profile) parameters.set('profile', profile)
+    if (currentSnapshot.current) parameters.set('known_snapshot', currentSnapshot.current.id)
+    const path = projectPath(project, '/workspace?' + parameters)
     void request<Workspace>(path).then(result => {
+      if (serial !== refreshSequence.current) return
+      if (result.snapshot_unchanged) result.snapshot = currentSnapshot.current
+      currentSnapshot.current = result.snapshot
       setWorkspace(result);setError('')
       setPlan(old => result.plans.some(item => item.id === old) ? old : result.plans[0]?.id ?? '')
-    }).catch(e => { if (e instanceof ApiError && e.status === 401) setSession(null); else setError(problem(e)) })
+    }).catch(e => {
+      if (serial !== refreshSequence.current) return
+      if (e instanceof ApiError && e.status === 401) setSession(null); else setError(problem(e))
+    })
   },[project, profile, session])
-  useEffect(() => { setWorkspace(null);setHistorical(null);setSnapshotId('');setPlan('');refresh() },[refresh])
+  useEffect(() => {
+    currentSnapshot.current = null
+    setWorkspace(null);setHistorical(null);setSnapshotId('');setPlan('')
+    refresh()
+    return () => { refreshSequence.current++ }
+  },[refresh])
   const activeTasks = workspace?.tasks.some(task => task.status === 'RUNNING' || task.status === 'QUEUED') ?? false
   useEffect(() => {
     if (!workspace || !session) return

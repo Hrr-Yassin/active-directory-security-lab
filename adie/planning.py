@@ -4,9 +4,10 @@ from hashlib import sha256
 import json
 from typing import NamedTuple
 
+from .compliance import evaluate_value
 from .discovery import parent_dn
 from .models import (
-    Contract, DesiredState, DesignIntent, Entity, Finding, MembershipIntent, ObjectIntent,
+    AssertionIntent, Contract, DesiredState, DesignIntent, Entity, Finding, Intent, MembershipIntent, ObjectIntent,
     ObjectRef, Operation, Plan, Snapshot, utcnow,
 )
 
@@ -65,11 +66,13 @@ def target_ref(intent: ObjectIntent | MembershipIntent) -> ObjectRef:
     return intent.target if isinstance(intent, ObjectIntent) else intent.group
 
 
-def intent_key(intent: ObjectIntent | MembershipIntent | DesignIntent) -> str:
+def intent_key(intent: Intent) -> str:
     if isinstance(intent, ObjectIntent):
         return intent.target.key
     if isinstance(intent, MembershipIntent):
         return f"{intent.member.key} → {intent.group.key}"
+    if isinstance(intent, AssertionIntent):
+        return f"setting:{intent.section}/{intent.attribute}"
     return f"{intent.category}:{intent.subject.casefold()}"
 
 
@@ -100,7 +103,20 @@ def _membership(scope: Scope, intent: MembershipIntent) -> tuple[bool | None, li
             if edge.attributes.get("primary") and not intent.present:
                 return None, evidence
             return True, evidence
-    return (False if membership and membership.evidence.visibility.usable else None), evidence
+    if membership and membership.evidence.visibility.usable:
+        return False, evidence
+    # A partial global graph can still contain a complete direct membership read
+    # for this group. Check the principal's primary group separately.
+    if membership and group.id in membership.values.get("direct_observed_groups", []):
+        if member.kind == "group":
+            return False, evidence
+        rid = member.attributes.get("primary_group_rid")
+        if member.sid and group.sid and isinstance(rid, int):
+            primary_sid = f"{member.sid.rsplit('-', 1)[0]}-{rid}"
+            if primary_sid == group.sid:
+                return (True if intent.present else None), evidence
+            return False, evidence
+    return None, evidence
 
 
 def compare(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None) -> list[Finding]:
@@ -113,6 +129,15 @@ def compare(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None) -> 
         if isinstance(intent, DesignIntent):
             output.append(Finding(**common, status="UNSUPPORTED", expected=intent.specification,
                                   detail="Approved architecture guidance requires a manual implementation or measurement."))
+            continue
+        if isinstance(intent, AssertionIntent):
+            section = snapshot.sections.get(intent.section)
+            actual = section.values.get(intent.attribute) if section and section.evidence.visibility.usable and not stale else None
+            passes = evaluate_value(actual, intent.operator, intent.expected)
+            state = "UNKNOWN" if passes is None else "MATCH" if passes else "DIFFERENT"
+            output.append(Finding(**common, status=state, expected=intent.expected, observed=actual,
+                                  evidence_ids=[section.evidence.id] if section else [],
+                                  detail="Read-only deployment gate." if intent.deployment_gate else "Read-only configuration assertion."))
             continue
         if not scope or stale:
             scope_fact = snapshot.sections.get("scope")
@@ -133,7 +158,8 @@ def compare(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None) -> 
             section = snapshot.sections.get(ref.kind)
             status = "MISSING" if scope.type_complete(ref.kind) else "UNKNOWN"
             output.append(Finding(**common, status=status, expected="exists",
-                                  evidence_ids=[section.evidence.id] if section else []))
+                                  evidence_ids=[section.evidence.id] if section else [],
+                                  detail="Deactivation requires an existing identity." if intent.require_existing else ""))
             continue
         if item_observed.kind != ref.kind or not item_observed.evidence.visibility.usable:
             output.append(Finding(**common, status="UNKNOWN", expected=ref.kind, observed=item_observed.kind,
@@ -152,6 +178,25 @@ def compare(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None) -> 
             **common, status=status, expected=expected, observed=actual, evidence_ids=[item_observed.evidence.id],
         ))
     return output
+
+
+def compare_desired_states(before: DesiredState, after: DesiredState) -> list[dict]:
+    if before.profile != after.profile:
+        raise ValueError("Desired versions must use the same infrastructure profile")
+    left = {intent_key(item.intent): item for item in before.requirements}
+    right = {intent_key(item.intent): item for item in after.requirements}
+    changes = []
+    for key in sorted(left.keys() | right.keys()):
+        old, new = left.get(key), right.get(key)
+        old_value = old.intent.model_dump(mode="json") if old else None
+        new_value = new.intent.model_dump(mode="json") if new else None
+        if old_value != new_value:
+            changes.append({
+                "target": key, "change": "MODIFIED" if old and new else "ADDED" if new else "REMOVED",
+                "before": old_value, "after": new_value,
+                "requirement_ids": [*([old.requirement_id] if old else []), *([new.requirement_id] if new else [])],
+            })
+    return changes
 
 
 def compare_snapshots(before: Snapshot, after: Snapshot) -> list[dict]:
@@ -188,9 +233,41 @@ def compare_snapshots(before: Snapshot, after: Snapshot) -> list[dict]:
         for key in sorted(old_edges.keys() ^ new_edges.keys()):
             left = old_edges.get(key)
             edge = left or new_edges[key]
-            state = ("RELATIONSHIP_REMOVED" if left else "RELATIONSHIP_ADDED") if same_scope and complete(after if left else before, section) else "VISIBILITY_CHANGED"
+            other = after if left else before
+            covered = complete(other, section)
+            if kind == "member_of" and not edge.attributes.get("primary") and (fact := other.sections.get(section)):
+                group_absent = complete(other, "group") and edge.target_id not in (new if left else old)
+                covered |= group_absent or edge.target_id in fact.values.get("direct_observed_groups", [])
+            state = ("RELATIONSHIP_REMOVED" if left else "RELATIONSHIP_ADDED") if same_scope and covered else "VISIBILITY_CHANGED"
             results.append({"change": state, "object": edge.source_id, "target": edge.target_id,
                             "fields": [kind], "evidence": [edge.evidence_id]})
+    # These observations represent actual configuration. Volatile counters, clock
+    # values, replication statistics and signature age have their own health views.
+    config_sections = {
+        "authentication": None, "authentication_objects": None, "delegation": ("rows",),
+        "host.audit": None, "host.firewall": None, "host.lsa": None, "host.smb": None,
+        "host.laps_effective": ("backup_directory", "encrypt_password", "password_length"),
+        "host.sysmon": ("configuration_present", "event_channel_enabled", "last_configuration_event"),
+        "host.defender": ("antivirus", "real_time", "behavior_monitor", "ioav"),
+    }
+    for key, selected in config_sections.items():
+        left, right = before.sections.get(key), after.sections.get(key)
+        if not left or not right:
+            continue
+        usable = left.evidence.visibility.usable and right.evidence.visibility.usable
+        if not usable and left.evidence.visibility == right.evidence.visibility:
+            continue
+        if left.evidence.source.casefold() != right.evidence.source.casefold():
+            continue
+        fields = [
+            name for name in selected or sorted(left.values.keys() | right.values.keys())
+            if left.values.get(name) != right.values.get(name)
+        ]
+        if fields or not usable:
+            results.append({
+                "change": "SETTING_CHANGED" if same_scope and usable else "VISIBILITY_CHANGED",
+                "object": key, "fields": fields, "evidence": [left.evidence.id, right.evidence.id],
+            })
     return results
 
 
@@ -226,7 +303,14 @@ def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None
         raise ValueError("A discovered, explicitly approved managed OU is required")
     base = {item.requirement_id: item.intent for item in desired.requirements}
     findings = compare(snapshot, desired, scope_dn)
-    blockers = [f"Unverified state for {f.requirement_id}" for f in findings if f.status == "UNKNOWN"]
+    blockers = []
+    for finding in findings:
+        intent = base[finding.requirement_id]
+        if isinstance(intent, AssertionIntent):
+            if intent.deployment_gate and finding.status != "MATCH":
+                blockers.append(f"Configuration gate {finding.requirement_id} is {finding.status.lower()}")
+        elif finding.status == "UNKNOWN":
+            blockers.append(f"Unverified state for {finding.requirement_id}")
     blockers.extend(f"Contradictory desired intents for {key}" for key in contradictions(desired.requirements))
     operations: list[Operation] = []
     creates: dict[str, str] = {}
@@ -236,6 +320,9 @@ def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None
     used_dns: set[str] = set()
     for intent, source in sorted(missing, key=lambda pair: (pair[0].target.path.count("/"), pair[0].target.key)):
         ref = intent.target
+        if intent.require_existing:
+            blockers.append(f"Existing account required for {source}")
+            continue
         dn = managed_dn(ref, scope.dn).casefold()
         if dn in used_dns:
             blockers.append(f"Conflicting target names at {ref.path}")
@@ -261,9 +348,14 @@ def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None
         if found.status != "DIFFERENT":
             continue
         intent = base[found.requirement_id]
+        if isinstance(intent, AssertionIntent):
+            continue
         ref = target_ref(intent)
         entity = scope.locate(ref)
         if isinstance(intent, MembershipIntent):
+            if intent.require_existing:
+                blockers.append(f"Existing membership required for {found.requirement_id}")
+                continue
             member = scope.locate(intent.member)
             if (not entity and ref.key not in creates) or (not member and intent.member.key not in creates):
                 blockers.append(f"Both membership participants must exist or be approved for creation ({found.requirement_id})")

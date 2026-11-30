@@ -1,0 +1,61 @@
+name: ADIE validation
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'feature/ad-intelligence-engine*']
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: API and security contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-adie*.txt
+      - run: python -m pip install -r requirements-adie-dev.txt
+      - run: python -m pytest -q
+      - run: python -m adie schema > /tmp/adie-desired-state.schema.json
+
+  frontend:
+    name: TypeScript and console build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  powershell:
+    name: Windows PowerShell syntax
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Parse reviewed native scripts
+        shell: powershell
+        run: |
+          $paths = @('adie/windows', 'tools', 'powershell')
+          $failed = @()
+          foreach ($script in Get-ChildItem $paths -Recurse -Include *.ps1,*.psm1,*.psd1 -File) {
+            $tokens = $null
+            $syntaxErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$syntaxErrors)
+            if ($syntaxErrors.Count) {
+              $failed += $script.FullName
+              $syntaxErrors | Format-List Message,Extent
+            }
+          }
+          if ($failed.Count) { throw "PowerShell parser rejected $($failed.Count) files" }

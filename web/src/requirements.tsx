@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ClipboardList, Code2, FileText, Layers3, Search, UploadCloud } from 'lucide-react'
-import type { Desired, DocumentDetail, DocumentRecord, Intent, Requirement, Workspace } from './api'
-import { date, human, json, projectPath, request } from './api'
+import type { Desired, DesiredChange, DocumentDetail, DocumentRecord, Intent, ModelSuggestion, ProviderStatus, Requirement, Workspace } from './api'
+import { date, display, human, json, projectPath, request } from './api'
 import { Badge, Callout, Empty, Modal, Panel, problem, Wait } from './ui'
 import type { Notify } from './ui'
 
 export function intentLabel(intent: Intent | null) {
   if (!intent) return 'Unresolved intent'
-  if (intent.type === 'membership') return `${intent.present ? 'Grant' : 'Revoke'} · ${intent.member.path} → ${intent.group.path}`
-  if (intent.type === 'object') return `${intent.disabled ? 'Stage disabled' : human(intent.target.kind)} · ${intent.target.path}`
+  if (intent.type === 'membership') return `${intent.require_existing ? 'Retain' : intent.present ? 'Grant' : 'Revoke'} · ${intent.member.path} → ${intent.group.path}`
+  if (intent.type === 'object') return `${intent.disabled ? (intent.require_existing ? 'Deactivate' : 'Stage disabled') : human(intent.target.kind)} · ${intent.target.path}`
+  if (intent.type === 'assertion') return `${intent.deployment_gate ? 'Gate' : 'Assert'} · ${intent.section}/${intent.attribute} ${intent.operator} ${display(intent.expected)}`
   return `${human(intent.category)} · ${intent.subject}`
 }
 
@@ -24,6 +25,7 @@ export function Documents({ project, purpose, refresh, notify, capable }: {
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('all')
+  const [provider, setProvider] = useState<ProviderStatus | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const lifecycle = purpose === 'lifecycle'
   const load = async () => {
@@ -39,6 +41,13 @@ export function Documents({ project, purpose, refresh, notify, capable }: {
   useEffect(() => {
     if (selected) void read(selected).catch(error => notify(problem(error), 'danger'))
   }, [project, selected])
+  useEffect(() => {
+    setProvider(null)
+    if (!lifecycle && capable('review') && capable('assistant')) {
+      void request<ProviderStatus>(projectPath(project, '/inference/status')).then(setProvider)
+        .catch(error => notify(problem(error), 'danger'))
+    }
+  }, [project, lifecycle])
   async function upload() {
     if (!file) return
     setBusy(true)
@@ -92,11 +101,77 @@ export function Documents({ project, purpose, refresh, notify, capable }: {
           <td><button className="text-button" aria-label={`Review ${req.requirement_id}`} onClick={() => setReview(req)}>{capable('review') ? 'Review' : 'Inspect'}</button></td></tr>)}
       </tbody></table></div>}
     </Panel>}
+    {!lifecycle && detail && provider?.configured && capable('review') && <ModelReview
+      key={detail.document.id} detail={detail} provider={provider} project={project} notify={notify}
+      refresh={() => read(detail.document.id)} />}
     {review && <ReviewDialog requirement={review} canReview={capable('review')} close={() => setReview(null)} save={async data => {
       await request(projectPath(project, `/requirements/${review.requirement_id}/review`), json('POST', data))
       await read(selected); refresh(); setReview(null); notify('Requirement review saved', 'success')
     }} />}
   </div>
+}
+
+function ModelReview({ detail, provider, project, notify, refresh }: {
+  detail: DocumentDetail; provider: Extract<ProviderStatus, { configured: true }>; project: string;
+  notify: Notify; refresh: () => Promise<void>
+}) {
+  const [references, setReferences] = useState(new Set<string>())
+  const [consent, setConsent] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const path = projectPath(project, `/documents/${detail.document.id}/suggestions`)
+  async function propose() {
+    setBusy(true)
+    try {
+      const items = await request<ModelSuggestion[]>(path, {
+        ...json('POST', { references: [...references], consent }), signal: AbortSignal.timeout(200_000),
+      })
+      await refresh()
+      setConsent(false)
+      notify(`${items.length} model suggestions recorded`, 'success')
+    } catch (error) { notify(problem(error), 'danger') }
+    finally { setBusy(false) }
+  }
+  async function adopt(id: string) {
+    setBusy(true)
+    try {
+      await request(path + `/${id}/adopt`, json('POST'))
+      await refresh()
+      notify('Draft requirement added for review', 'success')
+    } catch (error) { notify(problem(error), 'danger') }
+    finally { setBusy(false) }
+  }
+  return <Panel title="Model suggestions" caption={`${human(provider.mode)} provider · ${provider.model}`}>
+    <div className="panel-body stack compact">
+      <details><summary>Select source excerpts ({references.size}/20)</summary><div className="mini-list checks">
+        {detail.document.segments.map(item => <label className="check" key={item.reference}>
+          <input type="checkbox" checked={references.has(item.reference)} disabled={busy || (!references.has(item.reference) && references.size === 20)}
+            onChange={event => {
+              setConsent(false)
+              const checked = event.target.checked
+              setReferences(previous => {
+              const updated = new Set(previous)
+              if (checked) updated.add(item.reference)
+              else updated.delete(item.reference)
+              return updated
+              })
+            }} />
+          <span><strong>{item.reference}</strong> · {item.text.slice(0, 220)}</span>
+        </label>)}
+      </div></details>
+      <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
+        I approve sharing these redacted excerpts with the {provider.mode} provider.
+      </label>
+      <button className="secondary" onClick={propose} disabled={!consent || !references.size || busy}>
+        {busy ? 'Working…' : 'Generate requirement suggestions'}
+      </button>
+      {detail.suggestions?.map(item => <div key={item.id} className="split-toolbar">
+        <div><strong>{intentLabel(item.intent)}</strong><small> · {item.source_ref}</small>
+          {item.intent.type === 'design' && <p>{item.intent.specification}</p>}</div>
+        {item.state === 'ADOPTED' ? <Badge value="Added for review" /> :
+          <button className="secondary" onClick={() => void adopt(item.id)} disabled={busy}>Add for review</button>}
+      </div>)}
+    </div>
+  </Panel>
 }
 
 function ReviewDialog({ requirement, canReview, close, save }: { requirement: Requirement; canReview: boolean; close: () => void; save: (data: unknown) => Promise<void> }) {
@@ -143,6 +218,8 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
   const [format, setFormat] = useState('yaml')
   const [code, setCode] = useState('')
   const [version, setVersion] = useState('')
+  const [previous, setPrevious] = useState('')
+  const [changes, setChanges] = useState<DesiredChange[] | null>(null)
   const [busy, setBusy] = useState(false)
   const chosen = versions.find(item => item.id === version) ?? workspace.desired
   function fetchVersions() {
@@ -167,6 +244,16 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
     void request<unknown>(projectPath(project, `/desired/${chosen.id}/code?format=${format}`)).then(value => setCode(typeof value === 'string' ? value : JSON.stringify(value, null, 2)))
       .catch(e => notify(problem(e), 'danger'))
   }, [project, chosen?.id, format])
+  useEffect(() => {
+    setChanges(null)
+    if (chosen && previous && chosen.id !== previous) {
+      let active = true
+      void request<DesiredChange[]>(projectPath(project, `/desired/${chosen.id}/changes?previous=${previous}`))
+        .then(rows => { if (active) setChanges(rows) })
+        .catch(error => notify(problem(error), 'danger'))
+      return () => { active = false }
+    }
+  }, [project, chosen?.id, previous])
   async function publish() {
     if (!name.trim() || !included.size || !workspace.active_profile) return
     setBusy(true)
@@ -201,6 +288,16 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
     {chosen && <Panel title="Declarative configuration" caption="Version-bound Active Directory as Code" action={<select aria-label="Declarative format" value={format} onChange={e => setFormat(e.target.value)}>
       <option value="yaml">YAML</option><option value="json">JSON</option></select>}>
       <div className="panel-body"><pre className="code-preview"><Code2 size={16} />{'\n' + code}</pre></div>
+    </Panel>}
+    {chosen && versions.length > 1 && <Panel title="Desired state changes" action={<select aria-label="Compare with approved version"
+      value={previous} onChange={e => setPrevious(e.target.value)}>
+      <option value="">Compare with an approved version</option>
+      {versions.filter(item => item.id !== chosen.id).map(item => <option key={item.id} value={item.id}>v{item.version} · {item.name}</option>)}
+    </select>}>
+      {changes?.length ? <div className="table-scroll"><table><thead><tr><th>Change</th><th>Target</th><th>Before</th><th>After</th></tr></thead>
+        <tbody>{changes.map(item => <tr key={item.target}><td><Badge value={item.change} /></td><td>{item.target}</td>
+          <td>{item.before ? intentLabel(item.before) : '—'}</td><td>{item.after ? intentLabel(item.after) : '—'}</td></tr>)}</tbody>
+      </table></div> : <div className="panel-body"><p>{changes ? 'The selected revisions contain the same intents.' : 'Choose a version to inspect its changes.'}</p></div>}
     </Panel>}
   </div>
 }

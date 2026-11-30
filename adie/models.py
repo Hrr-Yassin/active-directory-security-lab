@@ -138,11 +138,14 @@ class ObjectIntent(Contract):
     target: ObjectRef
     description: Description | None = None
     disabled: Literal[True] | None = None
+    require_existing: bool = False
 
     @model_validator(mode="after")
     def check_disabled(self) -> "ObjectIntent":
         if self.disabled and self.target.kind != "user":
             raise ValueError("Only users can be disabled")
+        if self.require_existing and not self.disabled:
+            raise ValueError("An existing-object requirement is only supported for account deactivation")
         return self
 
 
@@ -151,6 +154,7 @@ class MembershipIntent(Contract):
     member: ObjectRef
     group: ObjectRef
     present: bool
+    require_existing: bool = False
 
     @model_validator(mode="after")
     def check_membership(self) -> "MembershipIntent":
@@ -158,6 +162,8 @@ class MembershipIntent(Contract):
             raise ValueError("Membership requires a user or group and a target group")
         if self.group.key == self.member.key:
             raise ValueError("A group cannot be a member of itself")
+        if self.require_existing and not self.present:
+            raise ValueError("An existing-membership requirement must request retained access")
         return self
 
 
@@ -171,7 +177,24 @@ class DesignIntent(Contract):
     specification: Annotated[str, StringConstraints(min_length=1, max_length=4000)]
 
 
-Intent = Annotated[ObjectIntent | MembershipIntent | DesignIntent, Field(discriminator="type")]
+class AssertionIntent(Contract):
+    type: Literal["assertion"] = "assertion"
+    section: Key
+    attribute: Key
+    operator: Literal["eq", "ge", "le"] = "eq"
+    expected: str | bool | int | float
+    deployment_gate: bool = False
+
+    @model_validator(mode="after")
+    def threshold_operand(self) -> "AssertionIntent":
+        if self.operator != "eq" and type(self.expected) not in {int, float}:
+            raise ValueError("Threshold assertions require a numeric operand")
+        if isinstance(self.expected, str) and len(self.expected) > 256:
+            raise ValueError("Assertion text exceeds 256 characters")
+        return self
+
+
+Intent = Annotated[ObjectIntent | MembershipIntent | DesignIntent | AssertionIntent, Field(discriminator="type")]
 
 
 class DesiredItem(Contract):

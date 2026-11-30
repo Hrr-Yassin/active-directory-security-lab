@@ -22,26 +22,29 @@ function Count-DirectoryFilter {
     } finally { $searcher.Dispose() }
 }
 
-$policy = [ADSI]('LDAP://localhost/' + $base)
-$shares = @(Get-SmbShare | Where-Object Special -eq $false)
-$domainControllers = @($domain.DomainControllers | ForEach-Object Name)
-$forestDomains = @($forest.Domains | ForEach-Object Name)
-$measured = [ordered]@{
-    domain = $domain.Name; forest = $forest.Name; controller = $dc
-    domain_controllers = $domainControllers.Count; forest_domains = $forestDomains.Count
-    ou = (Count-DirectoryFilter '(objectCategory=organizationalUnit)')
-    user = (Count-DirectoryFilter '(&(objectCategory=person)(objectClass=user))')
-    computer = (Count-DirectoryFilter '(objectCategory=computer)')
-    group = (Count-DirectoryFilter '(objectCategory=group)')
-    gpo = (Count-DirectoryFilter '(objectCategory=groupPolicyContainer)')
-    site = @($forest.Sites).Count
-    dns = @(Get-DnsServerZone -ComputerName $env:COMPUTERNAME).Count
-    quota = [int]$policy.Properties['ms-DS-MachineAccountQuota'][0]
-    password_minimum = [int]$policy.Properties['minPwdLength'][0]
-    share_count = @($shares | Where-Object Name -in $options.resource_shares).Count
-    acl_count = $policy.ObjectSecurity.Access.Count
-    sysmon_running = @(Get-Service -Name Sysmon,Sysmon64 -ErrorAction SilentlyContinue | Where-Object Status -eq Running).Count -gt 0
-    wazuh_running = (Get-Service -Name WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running'
+$measured = [ordered]@{}
+if ($null -eq $options.inventory -or $options.inventory) {
+    $policy = [ADSI]('LDAP://localhost/' + $base)
+    $shares = @(Get-SmbShare | Where-Object Special -eq $false)
+    $domainControllers = @($domain.DomainControllers | ForEach-Object Name)
+    $forestDomains = @($forest.Domains | ForEach-Object Name)
+    $measured = [ordered]@{
+        domain = $domain.Name; forest = $forest.Name; controller = $dc
+        domain_controllers = $domainControllers.Count; forest_domains = $forestDomains.Count
+        ou = (Count-DirectoryFilter '(objectCategory=organizationalUnit)')
+        user = (Count-DirectoryFilter '(&(objectCategory=person)(objectClass=user))')
+        computer = (Count-DirectoryFilter '(objectCategory=computer)')
+        group = (Count-DirectoryFilter '(objectCategory=group)')
+        gpo = (Count-DirectoryFilter '(objectCategory=groupPolicyContainer)')
+        site = @($forest.Sites).Count
+        dns = @(Get-DnsServerZone -ComputerName $env:COMPUTERNAME).Count
+        quota = [int]$policy.Properties['ms-DS-MachineAccountQuota'][0]
+        password_minimum = [int]$policy.Properties['minPwdLength'][0]
+        share_count = @($shares | Where-Object Name -in $options.resource_shares).Count
+        acl_count = $policy.ObjectSecurity.Access.Count
+        sysmon_running = @(Get-Service -Name Sysmon,Sysmon64 -ErrorAction SilentlyContinue | Where-Object Status -eq Running).Count -gt 0
+        wazuh_running = (Get-Service -Name WazuhSvc -ErrorAction SilentlyContinue).Status -eq 'Running'
+    }
 }
 
 $checks = foreach ($item in @($options.targets)) {
@@ -50,7 +53,7 @@ $checks = foreach ($item in @($options.targets)) {
     $find = [DirectoryServices.DirectorySearcher]::new([ADSI]('LDAP://localhost/' + $target))
     try {
         $find.SearchScope = 'Base'
-        foreach ($attribute in 'objectGUID','description','member','userAccountControl') {
+        foreach ($attribute in 'objectGUID','objectClass','description','member','userAccountControl','groupType') {
             $null = $find.PropertiesToLoad.Add($attribute)
         }
         try {
@@ -63,13 +66,24 @@ $checks = foreach ($item in @($options.targets)) {
             $id = [guid]::new([byte[]]$entry.Properties['objectguid'][0])
             @{
                 dn = $target; exists = $true; guid = $id.ToString()
+                kind = [string]($entry.Properties['objectclass'] | Select-Object -Last 1)
                 description = $entry.Properties['description'][0]
                 members = @($entry.Properties['member']); uac = $entry.Properties['useraccountcontrol'][0]
+                group_type = $entry.Properties['grouptype'][0]
             }
         } else {
             @{ dn = $target; exists = $false }
         }
     } finally { $find.Dispose() }
 }
-@{ source = $dc; captured_at = [DateTime]::UtcNow.ToString('o'); facts = $measured; targets = @($checks) } |
-    ConvertTo-Json -Depth 7 -Compress
+$proof = @{ source = $dc; captured_at = [DateTime]::UtcNow.ToString('o'); facts = $measured; targets = @($checks) }
+if ($options.audit_catalog) {
+    $catalog = @{}
+    foreach ($line in & auditpol.exe /list /subcategory:* /v) {
+        if ($line -match '^\s*(.*?)\s+\{([0-9a-fA-F-]{36})\}\s*$') {
+            $catalog[$Matches[2].ToLowerInvariant()] = $Matches[1]
+        }
+    }
+    $proof.audit_catalog = $catalog
+}
+$proof | ConvertTo-Json -Depth 7 -Compress

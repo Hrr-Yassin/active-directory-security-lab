@@ -1,0 +1,21 @@
+root = ".adie"
+origin = "http://127.0.0.1:5173"
+
+[[projects]]
+organization = "enterprise"
+project = "directory"
+
+[[projects.profiles]]
+id = "directory-reader"
+label = "Approved directory"
+expected_domain = "ad.example.org"
+approved_endpoints = ["dc1.ad.example.org"]
+interval_seconds = 0
+
+[projects.profiles.endpoint]
+host = "dc1.ad.example.org"
+username = 'EXAMPLE\directory-reader'
+credential_ref = "directory-reader"
+port = 5986
+auth = "negotiate"
+tls = true

@@ -1,12 +1,14 @@
+import re
 from collections import Counter, defaultdict
 from typing import Literal
 
 from pydantic import Field, StringConstraints
 from typing import Annotated
 
+from .compliance import evaluate
 from .documents import Document, Requirement
-from .models import Contract, MembershipIntent, ObjectIntent, ObjectRef, SafePath, Snapshot
-from .planning import reachable
+from .models import Contract, DesiredState, MembershipIntent, ObjectIntent, ObjectRef, SafePath, Snapshot
+from .planning import compare, reachable
 
 
 class Answer(Contract):
@@ -15,7 +17,8 @@ class Answer(Contract):
     limitations: list[str]
 
 
-def answer(snapshot: Snapshot, question: str, approved: list[Requirement]) -> Answer:
+def answer(snapshot: Snapshot, question: str, approved: list[Requirement],
+           desired: DesiredState | None = None, scope_dn: str | None = None) -> Answer:
     query = question.strip().casefold()
     terms = {
         term for term in query.replace("?", " ").split()
@@ -24,7 +27,13 @@ def answer(snapshot: Snapshot, question: str, approved: list[Requirement]) -> An
             "are", "how", "many", "there", "current", "our", "can",
         }
     }
-    exact = [entity for entity in snapshot.entities if len(entity.name) >= 3 and entity.name.casefold() in query]
+    controller_question = bool(re.search(r"\bdomain controllers?\b", query)) and not {
+        "group", "groups", "member", "members", "ou", "organizational",
+    }.intersection(terms)
+    exact = [
+        entity for entity in snapshot.entities
+        if (entity.kind == "controller" if controller_question else len(entity.name) >= 3 and entity.name.casefold() in query)
+    ]
     facts = []
     ids = {item.id: item for item in snapshot.entities}
     adjacency = defaultdict(set)
@@ -49,7 +58,25 @@ def answer(snapshot: Snapshot, question: str, approved: list[Requirement]) -> An
             if membership:
                 values["membership_evidence_id"] = membership.evidence.id
                 values["membership_visibility"] = membership.evidence.visibility
+        if controller_question:
+            values["values"] = {key: item.attributes[key] for key in ("site", "global_catalog", "os")
+                                if key in item.attributes}
         facts.append(values)
+    if not facts and desired and {"comparison", "difference", "differences", "gap", "drift"}.intersection(terms):
+        for item in compare(snapshot, desired, scope_dn):
+            if item.status == "MATCH" or not item.evidence_ids:
+                continue
+            facts.append({"observed": item.target, "values": {"status": item.status, "requirement": item.requirement_id},
+                          "evidence_id": item.evidence_ids[0]})
+            if len(facts) == 8:
+                break
+    if not facts and {"compliance", "baseline", "noncompliant", "controls"}.intersection(terms):
+        for item in evaluate(snapshot):
+            if item.status in {"NON_COMPLIANT", "UNKNOWN"} and item.evidence_id:
+                facts.append({"observed": item.title, "values": {"status": item.status, "control": item.id},
+                              "evidence_id": item.evidence_id})
+            if len(facts) == 8:
+                break
     if not facts and terms:
         names = {
             "forest": ("forest",), "domain": ("domain", "functional"), "controller": ("controller", "controllers", "health"),
@@ -63,6 +90,11 @@ def answer(snapshot: Snapshot, question: str, approved: list[Requirement]) -> An
             section = snapshot.sections.get(key)
             if terms.intersection(words) and section:
                 vals = {k: v for k, v in section.values.items() if type(v) in (str, int, float, bool)}
+                if key == "host.services":
+                    services = section.values.get("rows", [])
+                    filters = {"wazuh", "sysmon"}.intersection(terms)
+                    vals["services"] = [row for row in services if isinstance(row, dict) and
+                                        (not filters or any(word in str(row.get("name", "")).casefold() for word in filters))]
                 facts.append({"observed": key, "values": vals, "evidence_id": section.evidence.id,
                               "visibility": section.evidence.visibility})
 
@@ -89,6 +121,7 @@ class HRRow(Contract):
     owner: Annotated[str, StringConstraints(min_length=1, max_length=120)]
     from_group: SafePath | None = None
     to_group: SafePath | None = None
+    decision: Literal["keep", "revoke"] | None = None
 
 
 class LifecycleResult(Contract):
@@ -102,16 +135,22 @@ def lifecycle(document: Document) -> LifecycleResult:
     seen = Counter()
     parsed = []
     row_references = {}
-    columns = ("event", "identity", "owner", "from_group", "to_group")
+    columns = ("event", "identity", "owner", "from_group", "to_group", "decision")
     for segment in document.segments:
-        data = [part.strip() for part in segment.text.split("|")]
+        data = [part.strip() for part in (segment.cells or segment.text.split(" | "))]
+        sheet = segment.reference.split("!")[0] if "!" in segment.reference else "csv"
         if data and data[0].casefold() == "event":
-            row_references[segment.reference.split("!")[0]] = data
+            header = [field.casefold() for field in data]
+            if not {"event", "identity", "owner"} <= set(header) or len(set(header)) != len(header) or not set(header) <= set(columns):
+                errors.append({"source": segment.reference, "issue": "Invalid lifecycle columns."})
+                row_references[sheet] = []
+            else:
+                row_references[sheet] = header
             continue
-        if len(data) > len(columns):
+        header = row_references.get(sheet, columns)
+        if len(data) > len(header):
             errors.append({"source": segment.reference, "issue": "Too many lifecycle columns."})
             continue
-        header = row_references.get(segment.reference.split("!")[0], columns)
         try:
             row = HRRow.model_validate({name: item for name, item in zip(header, data) if item})
         except ValueError:
@@ -129,19 +168,25 @@ def lifecycle(document: Document) -> LifecycleResult:
             continue
         user = ObjectRef(kind="user", path=row.identity)
         intents = []
-        if row.event == "joiner":
-            intents.append(ObjectIntent(target=user, disabled=True))
-        if row.event == "leaver":
-            intents.append(ObjectIntent(target=user, disabled=True))
         if row.event == "review":
-            errors.append({"source": segment.reference, "issue": "Access review requires an approved access decision."})
+            if not row.from_group or row.to_group or not row.decision:
+                errors.append({"source": segment.reference, "issue": "An access review needs one group and a keep or revoke decision."})
+                continue
+            intents.append(MembershipIntent(member=user, group=ObjectRef(kind="group", path=row.from_group),
+                                            present=row.decision == "keep", require_existing=row.decision == "keep"))
+        elif row.decision or (row.event == "joiner" and row.from_group) or (row.event == "leaver" and row.to_group):
+            errors.append({"source": segment.reference, "issue": "The row combines fields from incompatible lifecycle events."})
             continue
-        if row.event == "mover" and not (row.from_group and row.to_group):
+        elif row.event == "joiner":
+            intents.append(ObjectIntent(target=user, disabled=True))
+        elif row.event == "leaver":
+            intents.append(ObjectIntent(target=user, disabled=True, require_existing=True))
+        elif not (row.from_group and row.to_group):
             errors.append({"source": segment.reference, "issue": "A mover needs both the previous and approved new group."})
             continue
-        if row.from_group and row.event != "joiner":
+        if row.from_group and row.event in {"mover", "leaver"}:
             intents.append(MembershipIntent(member=user, group=ObjectRef(kind="group", path=row.from_group), present=False))
-        if row.to_group and row.event != "leaver":
+        if row.to_group and row.event in {"joiner", "mover"}:
             intents.append(MembershipIntent(member=user, group=ObjectRef(kind="group", path=row.to_group), present=True))
 
         for index, intent in enumerate(intents, 1):

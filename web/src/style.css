@@ -81,7 +81,7 @@ input[type="checkbox"] { accent-color: var(--accent-strong); height: 16px; width
 .project-switch div { flex: 1; min-width: 0 }
 .project-switch small { color: #b1c5df; font-size: .62rem; letter-spacing: .1em; font-weight: 650; display: block; margin: 0 0 3px }
 .project-switch select { padding: 0; border: 0; appearance: none; background: #182942; color: var(--sidebar-head); font-size: .89rem; font-weight: 650; width: 100%; cursor: pointer }
-.sidebar nav { overflow: auto; display: grid; gap: 11px; margin: -4px -4px 0; padding: 0 4px; scrollbar-width: thin }
+.sidebar nav { overflow-y: auto; overflow-x: hidden; display: grid; gap: 11px; margin: -4px -4px 0; padding: 0 4px; scrollbar-width: thin }
 .nav-group { display: flex; flex-direction: column; gap: 3px }
 .nav-label { color: #9aafcc; font-weight: 720; letter-spacing: .1em; text-transform: uppercase; font-size: .67rem; padding: 4px 10px 5px }
 .nav-item { min-height: 38px; display: flex; gap: 10px; align-items: center; background: transparent; padding: 0 10px; border-radius: 8px; text-align: left;

@@ -26,14 +26,18 @@ def main():
     user.add_argument("--grant-only", action="store_true")
     backup = modes.add_parser("backup", help="Create a consistent database backup at a new path")
     backup.add_argument("destination", type=Path)
-    modes.add_parser("schema", help="Print the approved desired-state JSON Schema")
+    schema = modes.add_parser("schema", help="Print a versioned JSON Schema")
+    schema.add_argument("--kind", choices=("desired", "profile", "exchange", "external-exchange"), default="desired")
     args = parser.parse_args()
 
     if args.mode == "schema":
         import json
+        from .integrations import Exchange, ExternalExchange
         from .models import DesiredState
+        from .settings import Profile
 
-        print(json.dumps(DesiredState.model_json_schema(), indent=2))
+        contract = {"desired": DesiredState, "profile": Profile, "exchange": Exchange, "external-exchange": ExternalExchange}
+        print(json.dumps(contract[args.kind].model_json_schema(), indent=2))
     elif args.mode == "serve":
         uvicorn.run(create_app(), host="127.0.0.1", port=args.port, proxy_headers=False, access_log=False)
     else:

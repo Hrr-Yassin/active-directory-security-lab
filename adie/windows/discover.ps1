@@ -202,12 +202,14 @@ Observe 'group' 'Get-ADGroup' {
 }
 Observe 'membership' 'Get-ADGroupMember / primaryGroupID' {
     $groups = @($objects | Where-Object kind -eq 'group')
+    $directObserved = [System.Collections.Generic.List[string]]::new()
     $unread = 0
     foreach ($group in $groups) {
         try {
             foreach ($member in @(Get-ADGroupMember -Identity $group.dn -Server $server)) {
                 Add-Link $member.DistinguishedName $group.dn 'member_of' 'membership' @{ primary = $false }
             }
+            $directObserved.Add($group.id)
         } catch { $unread++ }
     }
     foreach ($principal in @($objects | Where-Object kind -in 'user','computer')) {
@@ -220,7 +222,7 @@ Observe 'membership' 'Get-ADGroupMember / primaryGroupID' {
         }
     }
     @{
-        groups = $groups.Count; unavailable_queries = $unread
+        groups = $groups.Count; unavailable_queries = $unread; direct_observed_groups = @($directObserved.ToArray())
         partial = ($unread -gt 0 -or $sections.group.status -ne 'OBSERVED' -or $sections.user.status -ne 'OBSERVED' -or $sections.computer.status -ne 'OBSERVED' -or $base -ne $domain.DistinguishedName -or $depth -ne 'Subtree')
     }
 }

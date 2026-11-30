@@ -30,6 +30,7 @@ DIRECTIVE = re.compile(r"^REQ[ \t]+([A-Za-z0-9_.-]{1,80})\s*\|\s*([^|]*)\|\s*(.+
 ACTION = re.compile(r"^(OU|GROUP|USER|DISABLE)\s+([A-Za-z0-9_/-]+?)(?:\s*:\s*(.*))?$", re.I)
 MEMBERSHIP = re.compile(r"^(ADD|REMOVE)\s+(USER|GROUP)\s+([A-Za-z0-9_/-]+)\s+(?:TO|FROM)\s+([A-Za-z0-9_/-]+)$", re.I)
 DESIGN = re.compile(r"^DESIGN\s+([a-z_]+)\s+([^:]+):\s*(.+)$", re.I)
+ASSERTION = re.compile(r"^(ASSERT|GATE)\s+([a-z0-9_.-]+)/([a-z0-9_.-]+)\s+(eq|ge|le)\s+(.+)$", re.I)
 SECRET_PATTERN = re.compile(
     r"(?i)-----BEGIN [^-]*PRIVATE KEY-----|\b(?:password|passphrase|secret|api[_ -]?key|token)"
     r"\s*[:=]\s*\S+|\b(?:bearer|basic)\s+[A-Za-z0-9_+/=.-]{12,}"
@@ -39,6 +40,7 @@ SECRET_PATTERN = re.compile(
 class Segment(Contract):
     reference: str
     text: str
+    cells: list[str] | None = None
 
 
 class Document(Contract):
@@ -148,7 +150,7 @@ def ooxml_rows(data: bytes, suffix: str):
         if suffix == ".docx":
             root = bounded_xml(archive, "word/document.xml")
             for index, paragraph in enumerate(root.iter(NS_WORD + "p"), 1):
-                yield f"paragraph {index}", "".join(n.text or "" for n in paragraph.iter(NS_WORD + "t"))
+                yield f"paragraph {index}", "".join(n.text or "" for n in paragraph.iter(NS_WORD + "t")), None
             return
 
         shared = []
@@ -161,8 +163,17 @@ def ooxml_rows(data: bytes, suffix: str):
             root = bounded_xml(archive, name)
             label = PurePosixPath(name).stem
             for row in root.iter(NS_SHEET + "row"):
-                cells = []
+                cells = {}
                 for cell in row.findall(NS_SHEET + "c"):
+                    coord = cell.get("r", "")
+                    address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", coord)
+                    if not address:
+                        continue
+                    index = 0
+                    for char in address[1]:
+                        index = index * 26 + ord(char) - ord("A") + 1
+                    if index > 256:
+                        raise ValueError("A worksheet exceeds the column limit")
                     # Formulae and external relationships stay inert.
                     if cell.find(NS_SHEET + "f") is not None:
                         continue
@@ -172,9 +183,11 @@ def ooxml_rows(data: bytes, suffix: str):
                     elif cell.get("t") == "inlineStr":
                         value = "".join(item.text or "" for item in cell.iter(NS_SHEET + "t"))
                     if value:
-                        cells.append((cell.get("r", "?"), value))
+                        cells[index] = (coord, value)
                 if cells:
-                    yield f"{label}!{cells[0][0]}:{cells[-1][0]}", " | ".join(value for _, value in cells)
+                    last = max(cells)
+                    values = [cells.get(index, ("", ""))[1] for index in range(1, last + 1)]
+                    yield f"{label}!{cells[min(cells)][0]}:{cells[last][0]}", " | ".join(values), values
 
 
 def structured_rows(value, path: str = "$", depth: int = 0):
@@ -182,7 +195,7 @@ def structured_rows(value, path: str = "$", depth: int = 0):
         raise ValueError("Document data is nested too deeply")
     if isinstance(value, dict):
         if isinstance(value.get("id"), str) and isinstance(value.get("requirement"), str):
-            yield path, f"REQ {value['id']} | {value.get('owner') or ''} | {value['requirement']}"
+            yield path, f"REQ {value['id']} | {value.get('owner') or ''} | {value['requirement']}", None
         else:
             for key, item in value.items():
                 yield from structured_rows(item, f"{path}.{key}", depth + 1)
@@ -190,7 +203,7 @@ def structured_rows(value, path: str = "$", depth: int = 0):
         for index, item in enumerate(value):
             yield from structured_rows(item, f"{path}[{index}]", depth + 1)
     elif value is not None:
-        yield path, str(value)
+        yield path, str(value), None
 
 
 def document_rows(data: bytes, suffix: str):
@@ -204,17 +217,17 @@ def document_rows(data: bytes, suffix: str):
             yield from structured_rows(yaml.load(text, Loader=StrictYaml))
         elif suffix == ".csv":
             for index, row in enumerate(csv.reader(io.StringIO(text), strict=True), 1):
-                yield f"row {index}", " | ".join(row)
+                yield f"row {index}", " | ".join(row), row
         else:
             for index, line in enumerate(text.splitlines(), 1):
-                yield f"line {index}", line
+                yield f"line {index}", line, None
     elif suffix == ".pdf":
         reader = PdfReader(io.BytesIO(data), strict=True)
         if reader.is_encrypted or len(reader.pages) > 100:
             raise ValueError("Encrypted PDFs and PDFs over 100 pages are unsupported")
         for number, page in enumerate(reader.pages, 1):
             for line_number, line in enumerate((page.extract_text() or "").splitlines(), 1):
-                yield f"page {number}, line {line_number}", line
+                yield f"page {number}, line {line_number}", line, None
     else:
         yield from ooxml_rows(data, suffix)
 
@@ -225,7 +238,7 @@ def parse_document(name: str, data: bytes) -> Document:
     overflow = False
     size = 0
     try:
-        for reference, text in document_rows(data, suffix):
+        for reference, text, cells in document_rows(data, suffix):
             text = text.strip()
             if not text:
                 continue
@@ -234,8 +247,9 @@ def parse_document(name: str, data: bytes) -> Document:
                 break
             if len(text) > MAX_CELL:
                 overflow = True
+                cells = None
             size += min(len(text), MAX_CELL)
-            segments.append(Segment(reference=reference[:250], text=text[:MAX_CELL]))
+            segments.append(Segment(reference=reference[:250], text=text[:MAX_CELL], cells=cells))
     except Exception as exc:
         # Keep parser details and source text private.
         raise ValueError("Document parsing failed or the format is unsupported") from exc
@@ -248,6 +262,8 @@ INTENT = TypeAdapter(Intent)
 
 
 def directive(text: str) -> Intent | None:
+    from .models import AssertionIntent
+
     text = text.strip()
     if match := ACTION.fullmatch(text):
         operation, path, description = match.groups()
@@ -255,6 +271,7 @@ def directive(text: str) -> Intent | None:
         return ObjectIntent(
             target=ObjectRef(kind="user" if operation == "disable" else operation, path=path),
             description=description, disabled=True if operation == "disable" else None,
+            require_existing=operation == "disable",
         )
     if match := MEMBERSHIP.fullmatch(text):
         change, kind, path, group = match.groups()
@@ -263,6 +280,14 @@ def directive(text: str) -> Intent | None:
     if match := DESIGN.fullmatch(text):
         category, subject, specification = match.groups()
         return DesignIntent(category=category.lower(), subject=subject.strip(), specification=specification)
+    if match := ASSERTION.fullmatch(text):
+        mode, section, attribute, operator, value = match.groups()
+        try:
+            scalar = strict_json(value)
+        except ValueError:
+            return None
+        return AssertionIntent(section=section, attribute=attribute, operator=operator.lower(), expected=scalar,
+                               deployment_gate=mode.casefold() == "gate")
     return None
 
 

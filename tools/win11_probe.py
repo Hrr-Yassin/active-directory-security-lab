@@ -51,7 +51,7 @@ def receive(stream, timeout=55):
     raise TimeoutError(f"VM serial capture received {len(frames)} of {expected or 'unknown'} frames")
 
 
-def capture(domain, stream):
+def enter_probe(domain):
     keys = {" ": [57]}
     for plain, shifted, codes in KEY_ROWS:
         for low, high, code in zip(plain, shifted, codes):
@@ -68,26 +68,30 @@ def capture(domain, stream):
         send(keys[char])
     time.sleep(0.5)
     send([28])
-    return receive(stream)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("guest")
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=Path, nargs="?", help="Capture serial evidence when an output path is supplied")
     args = parser.parse_args()
     os.umask(0o077)
     connection = libvirt.open("qemu:///system")
-    stream = connection.newStream(libvirt.VIR_STREAM_NONBLOCK)
+    stream = None
     try:
         domain = connection.lookupByName(args.guest)
-        domain.openConsole(None, stream, libvirt.VIR_DOMAIN_CONSOLE_SAFE)
-        result = capture(domain, stream)
-        args.output.write_text(json.dumps(result))
-        platform = result["sections"]["platform"]["values"]
-        print({key: platform.get(key) for key in ("caption", "edition", "build", "domain_joined")})
+        if args.output:
+            stream = connection.newStream(libvirt.VIR_STREAM_NONBLOCK)
+            domain.openConsole(None, stream, libvirt.VIR_DOMAIN_CONSOLE_SAFE)
+        enter_probe(domain)
+        if stream:
+            result = receive(stream)
+            args.output.write_text(json.dumps(result))
+            platform = result["sections"]["platform"]["values"]
+            print({key: platform.get(key) for key in ("caption", "edition", "build", "domain_joined")})
     finally:
-        stream.abort()
+        if stream:
+            stream.abort()
         connection.close()
 
 

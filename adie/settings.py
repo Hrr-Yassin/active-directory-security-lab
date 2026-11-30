@@ -3,7 +3,9 @@ import os
 import re
 import stat
 import tomllib
+from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
@@ -105,10 +107,47 @@ class Profile(Contract):
         return self
 
 
+class ModelProvider(Contract):
+    id: Key
+    base_url: str = Field(max_length=240)
+    model: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]*$")
+    mode: Literal["local", "remote"] = "local"
+    credential_ref: Key | None = None
+    allow_remote: bool = False
+    allow_reviewed_remote_documents: bool = False
+    paid_usage_allowed: bool = False
+    input_usd_per_million: Decimal = Field(default=Decimal(0), ge=0, le=1000)
+    output_usd_per_million: Decimal = Field(default=Decimal(0), ge=0, le=1000)
+    daily_tokens: int = Field(default=30_000, ge=1000, le=10_000_000)
+    daily_cost_micros: int = Field(default=0, ge=0, le=100_000_000)
+    timeout: int = Field(default=20, ge=2, le=60)
+    retries: int = Field(default=0, ge=0, le=2)
+
+    @model_validator(mode="after")
+    def validate_provider(self) -> "ModelProvider":
+        url = urlsplit(self.base_url)
+        if (not url.hostname or url.username or url.password or url.path.rstrip("/") != "/v1"
+                or url.query or url.fragment):
+            raise ValueError("Configure the exact provider API base URL ending in /v1")
+        if self.mode == "local" and (
+            url.hostname not in {"127.0.0.1", "::1"} or url.scheme not in {"http", "https"}
+        ):
+            raise ValueError("Local models require a literal loopback address")
+        if self.mode == "remote" and (not self.allow_remote or url.scheme != "https"):
+            raise ValueError("Remote models require explicit authorization and HTTPS")
+        if (self.input_usd_per_million or self.output_usd_per_million) and (
+            not self.paid_usage_allowed or not self.daily_cost_micros
+        ):
+            raise ValueError("Billable models require explicit authorization and a daily cost limit")
+        return self
+
+
 class ProjectSettings(Contract):
     organization: Key
     project: Key
     profiles: list[Profile] = Field(default_factory=list)
+    model_provider: ModelProvider | None = None
+    event_signing_ref: Key | None = None
 
 
 class Settings(Contract):
@@ -144,6 +183,14 @@ class Settings(Contract):
             if (entry.organization, entry.project) == (organization, project)
             for profile in entry.profiles
         }
+
+    def model_provider(self, organization: str, project: str) -> ModelProvider | None:
+        return next((entry.model_provider for entry in self.projects
+                     if (entry.organization, entry.project) == (organization, project)), None)
+
+    def event_signing_ref(self, organization: str, project: str) -> str | None:
+        return next((entry.event_signing_ref for entry in self.projects
+                     if (entry.organization, entry.project) == (organization, project)), None)
 
     def secret(self, reference: str) -> str:
         directory = self.root / "secrets"

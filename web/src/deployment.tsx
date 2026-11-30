@@ -137,6 +137,7 @@ export function Deployment({ workspace, project, capable, username, selected, se
   refresh: () => void; notify: Notify; show: ShowEvidence
 }) {
   const [tab, setTab] = useState('plan')
+  const [runFilter, setRunFilter] = useState('all')
   const [confirmation, setConfirmation] = useState<{task: 'apply' | 'rollback'; approve: boolean} | null>(null)
   const [acknowledge, setAcknowledge] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -164,7 +165,10 @@ export function Deployment({ workspace, project, capable, username, selected, se
       await request(projectPath(project, `/plans/${plan.id}/${suffix}`), json('POST', confirmation.approve ?
         { action: confirmation.task, plan_digest: plan.digest, valid_minutes: 30 } : undefined))
       notify(confirmation.approve ? 'Digest-bound approval recorded' : `${human(confirmation.task)} task queued`, 'success')
-      if (!confirmation.approve) setTab('runs')
+      if (!confirmation.approve) {
+        setRunFilter(confirmation.task)
+        setTab('runs')
+      }
       setConfirmation(null);refresh();reload()
     } catch (e) { notify(problem(e), 'danger') }
     finally { setBusy(false) }
@@ -185,7 +189,7 @@ export function Deployment({ workspace, project, capable, username, selected, se
         <button className={tab === key ? 'active' : ''} key={key} onClick={() => setTab(key)}>{label}</button>)}</div>
     </Panel>
     {error && <Callout tone="danger">{error}</Callout>}
-    {tab === 'audit' ? <Panel title="Project audit history" caption="Immutable records of review, approval and task decisions.">
+    {tab === 'audit' ? <Panel title="Project audit history" caption="Recorded reviews, approvals and task decisions.">
       <div className="table-scroll"><table><thead><tr><th>Action</th><th>Actor</th><th>Time UTC</th><th>Reference</th></tr></thead><tbody>
         {audit.map(item => <tr key={item.sequence}><td><strong>{item.action}</strong></td><td>{item.actor}</td><td>{date(item.at)}</td><td className="compact-mono">{item.target ?? '—'}</td></tr>)}
       </tbody></table></div></Panel> : !detail || !plan ? <Panel title="Versioned plans"><Empty title="Select a compiled plan" detail="Create a simulation to review its exact operations and approvals." /></Panel> :
@@ -200,17 +204,23 @@ export function Deployment({ workspace, project, capable, username, selected, se
           </div></Panel></div>
         {plan.blockers.map(item => <Callout tone="danger" key={item}>{item}</Callout>)}
         <Panel title="Operation preview" caption={`${plan.operations.length} typed operations in dependency order`}><OperationTable operations={plan.operations} /></Panel>
-      </> : <Panel title="Native execution runs" caption="LDAP receipts and separate Windows DirectorySearcher verification.">
+      </> : <Panel title="Native execution runs" caption="LDAP receipts and independent Windows DirectorySearcher verification."
+        action={<select aria-label="Execution run type" value={runFilter} onChange={event => setRunFilter(event.target.value)}>
+          <option value="all">All runs</option><option value="apply">Apply</option><option value="rollback">Rollback</option>
+        </select>}>
         {!detail.runs.length ? <Empty title="No execution receipts" detail="Run the exact approved plan to populate this timeline." /> : <div className="panel-body stack">
           {running && <div className="split-toolbar"><Callout>Task is {human(running.task.status).toLowerCase()}. Native commands report their completed operations here.</Callout>
             {capable('discover') && <button className="secondary" onClick={async () => {
               try { await request(projectPath(project, `/tasks/${running.task.id}/cancel`), json('POST'));refresh();reload() }
               catch (e) { notify(problem(e), 'danger') }
             }}>Cancel task</button>}</div>}
-          {detail.runs.map(run => <div className="run-card" key={run.task.id}><div className="split-toolbar"><div className="entity-heading">
+          {detail.runs.filter(run => runFilter === 'all' || run.task.kind === runFilter).map(run => <div className="run-card" key={run.task.id}><div className="split-toolbar"><div className="entity-heading">
             <span className="row-icon">{run.task.kind === 'rollback' ? <RotateCcw size={19} /> : <CircleCheck size={19} />}</span>
             <div><h3>{human(run.task.kind)} · {date(run.task.created_at, true)} UTC</h3><p>{run.task.detail ? human(run.task.detail) : run.task.actor}</p></div></div>
             <Badge value={run.task.status} /></div>
+            {run.preflight?.findings.map(finding => <div className="split-toolbar panel-body" key={finding.requirement_id}>
+              <span>{finding.target}</span><Badge value={finding.status} />
+            </div>)}
             <div className="table-scroll"><table><thead><tr><th>Operation</th><th>LDAP receipt</th><th>Independent verification</th></tr></thead><tbody>
               {run.receipts.map(receipt => { const proof = run.verification?.checks.find(item => item.operation_id === receipt.operation_id)
                 const op = plan.operations.find(item => item.id === receipt.operation_id)

@@ -27,9 +27,10 @@ from .documents import (
     Document, MAX_UPLOAD, Requirement, Review, SECRET_PATTERN, build_items, extract, review_requirement, validate_upload,
 )
 from .execution import approval_error
-from .integrations import Exchange, ExchangeItem, sanitized_events
+from .inference import InferenceError, propose, provider_for
+from .integrations import Exchange, ExchangeItem, ExternalExchange, sanitized_events
 from .models import Approval, Contract, Description, DesiredState, Key, Plan, Snapshot, utcnow
-from .planning import compare, compare_snapshots, compile_plan, simulate
+from .planning import compare, compare_desired_states, compare_snapshots, compile_plan, digest, simulate
 from .reports import render, report_data
 from .service import configuration_digest, current_desired, latest_native, record_snapshot, run_task, schedule, workspace
 from .settings import Profile, Settings, load_settings
@@ -72,6 +73,15 @@ class Question(Contract):
 class Catalog(Contract):
     name: Key
     controls: list[Control] = Field(min_length=1, max_length=100)
+
+
+class ExcerptApproval(Contract):
+    references: list[Annotated[str, Field(min_length=1, max_length=250)]] = Field(min_length=1, max_length=20)
+    consent: bool
+
+
+class ProviderProbe(Contract):
+    consent: bool = False
 
 
 def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastAPI:
@@ -246,11 +256,12 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         response.headers["Location"] = f"/api/v1/projects/{current.binding.project}/{collection}/{record_id}"
 
     @app.get(prefix + "/workspace")
-    def get_workspace(profile: str | None = None, current: Actor = Depends(require("read"))):
+    def get_workspace(profile: str | None = None, known_snapshot: str | None = None,
+                      current: Actor = Depends(require("read"))):
         profiles = cfg.profile_map(*current.binding)
         chosen = profile_for(current, profile) if profile else next(iter(profiles.values()), None)
         with store.db() as conn:
-            core = workspace(store, conn, current.binding, chosen)
+            core = workspace(store, conn, current.binding, chosen, known_snapshot)
         return core | {"active_profile": chosen.id if chosen else None,
                        "profiles": [{"id": p.id, "label": p.label, "domain": p.expected_domain,
                                      "scope": p.scope_dn, "execution": bool(p.execution),
@@ -345,6 +356,8 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         if purpose == "lifecycle":
             if document.format not in ("csv", "xlsx"):
                 raise HTTPException(422, "Lifecycle imports require CSV or XLSX")
+            if document.truncated:
+                raise HTTPException(422, "Use smaller lifecycle batches so every row can be reviewed")
             result = lifecycle(document)
             requirements, exceptions = result.requirements, result.exceptions
         else:
@@ -381,7 +394,79 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db() as conn:
             document = store.get(conn, current.binding, "document", document_id)
             requirements = list(reversed(store.list(conn, current.binding, "requirement", tag=document_id)))
-        return {"document": document, "requirements": requirements}
+            suggestions = store.list(conn, current.binding, "model_suggestion", tag=document_id, limit=100)
+        return {"document": document, "requirements": requirements, "suggestions": suggestions}
+
+    @app.get(prefix + "/inference/status")
+    def inference_status(current: Actor = Depends(require("assistant"))):
+        config = cfg.model_provider(*current.binding)
+        if not config:
+            return {"configured": False}
+        with store.db() as conn:
+            usage = store.model_usage(conn, current.binding, config.id)
+        return {
+            "configured": True, "provider": config.id, "mode": config.mode, "model": config.model,
+            "daily_tokens": config.daily_tokens, "daily_cost_micros": config.daily_cost_micros, "usage": usage,
+        }
+
+    @app.post(prefix + "/inference/probe")
+    def probe_provider(payload: ProviderProbe, current: Actor = Depends(require("assistant"))):
+        config = cfg.model_provider(*current.binding)
+        if not config:
+            raise HTTPException(409, "No provider is configured for this project")
+        if config.mode == "remote" and not payload.consent:
+            raise HTTPException(403, "Approve contact with the configured remote provider")
+        try:
+            return {"available": provider_for(config, cfg).available()}
+        except InferenceError as exc:
+            raise HTTPException(503, exc.code) from exc
+
+    @app.post(prefix + "/documents/{document_id}/suggestions", status_code=201)
+    def suggest_requirements(document_id: str, payload: ExcerptApproval, current: Actor = Depends(require("review"))):
+        config = cfg.model_provider(*current.binding)
+        if not config:
+            raise HTTPException(409, "No provider is configured for this project")
+        with store.db() as conn:
+            value = store.get(conn, current.binding, "document", document_id)
+        if value["purpose"] != "requirements":
+            raise HTTPException(409, "Model suggestions are available for requirements documents")
+        document = Document.model_validate({key: value[key] for key in Document.model_fields if key in value})
+        try:
+            suggestions = propose(store, current, config, provider_for(config, cfg), document, payload.references,
+                                  consent=payload.consent)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except InferenceError as exc:
+            code = 429 if exc.code == "PROVIDER_BUDGET_EXCEEDED" else 503
+            raise HTTPException(code, exc.code) from exc
+        with store.db(write=True) as conn:
+            for item in suggestions:
+                store.put(conn, current.binding, "model_suggestion", item["id"], item, tag=document_id)
+            store.audit(conn, current.binding, current.username, "model.requirements_proposed", document_id,
+                        {"provider": config.id, "excerpts": len(payload.references), "suggestions": len(suggestions)})
+        return suggestions
+
+    @app.post(prefix + "/documents/{document_id}/suggestions/{suggestion_id}/adopt")
+    def adopt_suggestion(document_id: str, suggestion_id: str, current: Actor = Depends(require("review"))):
+        with store.db(write=True) as conn:
+            suggestion = store.get(conn, current.binding, "model_suggestion", suggestion_id)
+            if suggestion["document_id"] != document_id:
+                raise KeyError(suggestion_id)
+            if suggestion["state"] == "ADOPTED":
+                return store.get(conn, current.binding, "requirement", suggestion["requirement_id"])
+            document = store.get(conn, current.binding, "document", document_id)
+            source = next(item for item in document["segments"] if item["reference"] == suggestion["source_ref"])
+            requirement = Requirement(
+                requirement_id="model-" + suggestion_id, document_id=document_id,
+                source_ref=source["reference"], original=source["text"], owner=None, intent=suggestion["intent"],
+                state="NEEDS_CLARIFICATION", questions=["Confirm the business owner and scope.", *suggestion["clarifications"]],
+            )
+            saved = store.put(conn, current.binding, "requirement", requirement.requirement_id,
+                              requirement.model_dump(mode="json"), tag=document_id)
+            store.update(conn, current.binding, "model_suggestion", suggestion_id,
+                         suggestion | {"state": "ADOPTED", "requirement_id": requirement.requirement_id})
+            store.audit(conn, current.binding, current.username, "model.suggestion_adopted", requirement.requirement_id)
+        return saved
 
     @app.post(prefix + "/requirements/{requirement_id}/review")
     def review(requirement_id: str, payload: Review, current: Actor = Depends(require("review"))):
@@ -417,6 +502,13 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
     def desired_record(desired_id: str, current: Actor = Depends(require("read"))):
         with store.db() as conn:
             return store.get(conn, current.binding, "desired", desired_id)
+
+    @app.get(prefix + "/desired/{desired_id}/changes")
+    def desired_changes(desired_id: str, previous: str, current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            prior = DesiredState.model_validate(store.get(conn, current.binding, "desired", previous))
+            revision = DesiredState.model_validate(store.get(conn, current.binding, "desired", desired_id))
+        return compare_desired_states(prior, revision)
 
     @app.get(prefix + "/desired/{desired_id}/code")
     def desired_code(desired_id: str, format: Literal["json", "yaml"] = "yaml", current: Actor = Depends(require("read"))):
@@ -478,7 +570,12 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                     verification = store.get(conn, current.binding, "verification", task["id"])
                 except KeyError:
                     verification = None
-                receipts.append({"task": task, "receipts": store.receipts(conn, task["id"]), "verification": verification})
+                try:
+                    preflight = store.get(conn, current.binding, "preflight", task["id"])
+                except KeyError:
+                    preflight = None
+                receipts.append({"task": task, "receipts": store.receipts(conn, task["id"]),
+                                 "verification": verification, "preflight": preflight})
         return {"plan": plan, "simulation": impact, "approvals": approvals, "runs": receipts}
 
     @app.post(prefix + "/plans/{plan_id}/approve")
@@ -553,7 +650,8 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db() as conn:
             snapshot = snapshot_for(conn, current, payload.snapshot_id)
             requirements = [Requirement.model_validate(item) for item in store.list(conn, current.binding, "requirement")]
-        return answer(snapshot, payload.text, requirements)
+            desired = current_desired(store, conn, current.binding, snapshot.profile)
+        return answer(snapshot, payload.text, requirements, desired, profile_for(current, snapshot.profile).scope_dn)
 
     @app.get(prefix + "/reports/{snapshot_id}")
     def report(snapshot_id: str, format: Literal["html", "json", "csv", "pdf", "yaml"] = "html",
@@ -570,28 +668,80 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                         headers={"Content-Disposition": f'attachment; filename="adie-{audience}-report.{format}"'})
 
     @app.get(prefix + "/integrations/events")
-    def events(after: Annotated[int, Query(ge=0)] = 0, current: Actor = Depends(require("integration"))):
+    def events(after: Annotated[int, Query(ge=0)] = 0, format: Literal["json", "ndjson"] = "json",
+               current: Actor = Depends(require("integration"))):
         with store.db() as conn:
             rows = conn.execute("""
                 SELECT sequence,action,at FROM audit WHERE organization=? AND project=? AND sequence>?
                 ORDER BY sequence LIMIT 500
             """, (*current.binding, after)).fetchall()
         ordered = [dict(row) for row in reversed(rows)]
-        return {"schema_version": 1, "events": sanitized_events(ordered),
-                "next_sequence": rows[-1]["sequence"] if rows else after}
+        reference = cfg.event_signing_ref(*current.binding)
+        try:
+            published = sanitized_events(ordered, cfg.secret(reference) if reference else None)
+        except OSError as exc:
+            raise HTTPException(503, "Integration signing key unavailable") from exc
+        next_sequence = rows[-1]["sequence"] if rows else after
+        if format == "ndjson":
+            import json
+            content = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in published)
+            return Response(content, media_type="application/x-ndjson", headers={"X-ADIE-Next-Sequence": str(next_sequence)})
+        return {"schema_version": 1, "events": published, "next_sequence": next_sequence}
 
     @app.get(prefix + "/integrations/exchange")
     def exchange(profile: str, current: Actor = Depends(require("integration"))):
         config = profile_for(current, profile)
         with store.db() as conn:
             snapshot = latest_native(store, conn, current.binding, config.id)
+            desired = current_desired(store, conn, current.binding, config.id)
         if not snapshot:
             return Exchange(artifacts=[])
-        from .planning import digest
-        records = [ExchangeItem(kind="asset", external_id=digest([snapshot.id, node.id])[:24],
-                                review_status="reviewed", evidence_reference=f"adie:snapshot:{snapshot.id}")
-                   for node in snapshot.entities if node.kind in ("controller", "domain", "endpoint")]
+        snapshot_ref = f"adie:snapshot:{snapshot.id}"
+        records = [ExchangeItem(kind="asset", external_id=digest([*current.binding, node.id])[:24],
+                                review_status="proposed", evidence_reference=snapshot_ref, category=node.kind)
+                   for node in snapshot.entities if node.kind in ("controller", "domain", "endpoint")][:200]
+        records.extend(
+            ExchangeItem(kind="finding", external_id=digest([snapshot.id, item.id])[:24], review_status="proposed",
+                         evidence_reference=snapshot_ref, category=item.id, severity=item.severity)
+            for item in evaluate(snapshot) if item.status == "NON_COMPLIANT"
+        )
+        records.append(ExchangeItem(kind="evidence_reference", external_id=snapshot.id, review_status="proposed",
+                                    evidence_reference=snapshot_ref, category=snapshot.mode))
+        if desired:
+            records.extend(
+                ExchangeItem(kind="recommendation", external_id=item.requirement_id, review_status="reviewed",
+                             evidence_reference=f"adie:desired:{desired.id}", category=item.intent.type)
+                for item in desired.requirements[:100]
+            )
         return Exchange(artifacts=records)
+
+    @app.get(prefix + "/integrations/exchange/inbox")
+    def exchange_inbox(profile: str, current: Actor = Depends(require("integration"))):
+        config = profile_for(current, profile)
+        with store.db() as conn:
+            return {"schema_version": 1, "artifacts": store.list(conn, current.binding, "external_artifact", tag=config.id)}
+
+    @app.post(prefix + "/integrations/exchange/inbox")
+    def receive_exchange(profile: str, payload: ExternalExchange, current: Actor = Depends(require("integration_submit"))):
+        config = profile_for(current, profile)
+        processed = []
+        with store.db(write=True) as conn:
+            for artifact in payload.artifacts:
+                if artifact.evidence_reference and not artifact.evidence_reference.startswith("aria:"):
+                    raise ValueError("Imported evidence references must use the aria namespace")
+                identifier = digest([config.id, payload.origin, artifact.kind, artifact.external_id])
+                item = artifact.model_dump(mode="json")
+                try:
+                    previous = store.get(conn, current.binding, "external_artifact", identifier)
+                except KeyError:
+                    store.put(conn, current.binding, "external_artifact", identifier,
+                              {"id": identifier, "origin": payload.origin, "item": item}, tag=config.id)
+                    processed.append(identifier)
+                else:
+                    if previous["item"] != item:
+                        raise HTTPException(409, "An external artifact already exists with different content")
+            store.audit(conn, current.binding, current.username, "exchange.received", config.id, {"new": len(processed)})
+        return {"schema_version": 1, "received": len(processed)}
 
     if cfg.frontend and (Path(cfg.frontend) / "index.html").is_file():
         app.mount("/", StaticFiles(directory=cfg.frontend, html=True), name="console")

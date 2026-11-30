@@ -8,8 +8,10 @@ CAPABILITIES = {
     "architect": {"read", "report", "discover", "upload", "assistant", "review", "plan"},
     "operator": {"read", "report", "discover", "assistant", "plan", "execute"},
     "approver": {"read", "report", "assistant", "review", "publish", "approve"},
+    "integration_reader": {"integration"},
+    "integration_writer": {"integration", "integration_submit"},
     "administrator": {"read", "report", "discover", "upload", "assistant", "review", "plan",
-                      "execute", "publish", "approve", "integration"},
+                      "execute", "publish", "approve", "integration", "integration_submit"},
 }
 
 

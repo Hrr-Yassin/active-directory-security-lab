@@ -317,8 +317,10 @@ def verify_operation(page, evidence, base, plan: dict, task: dict, action: str, 
     metrics[f"{action}_native_verification"] = dict(Counter(item["status"] for item in checks))
     evidence.save()
     expect(page.get_by_role("heading", name="Native execution runs")).to_be_visible()
-    expect(page.get_by_text("Independent verification", exact=True).first).to_be_visible()
-    expect(page.get_by_text("Verified" if action == "apply" else "Rolled back", exact=True).first).to_be_visible()
+    page.get_by_label("Execution run type").select_option(action)
+    run_card = page.locator(".run-card").filter(has=page.get_by_role("heading", name=re.compile(f"^{action} ·", re.I)))
+    expect(run_card.get_by_text("Completed" if action == "apply" else "Rolled back", exact=True).first).to_be_visible()
+    expect(run_card.locator("td:nth-child(3)").get_by_text("Verified", exact=True)).to_have_count(len(plan["operations"]))
     evidence.screenshot(page, "adie-execution-verification" if action == "apply" else "adie-rollback")
     assert task["status"] == expected, (task["status"], task["detail"])
     assert len(checks) == len(plan["operations"]) and all(item["status"] == "VERIFIED" for item in checks)
@@ -403,7 +405,7 @@ def journey(browser, args, actors, evidence: Evidence):
     evidence.screenshot(page, "adie-compliance")
     nav(page, "Evidence assistant")
     page.get_by_role("button", name="Which domain controllers are present?", exact=True).click()
-    expect(page.get_by_text("relevant evidence records.", exact=False).first).to_be_visible()
+    expect(page.get_by_text("is an observed controller.", exact=False).first).to_be_visible()
     evidence.screenshot(page, "adie-evidence-assistant")
     nav(page, "Reports")
     page.get_by_role("button", name="Generate preview").click()
@@ -429,6 +431,49 @@ def journey(browser, args, actors, evidence: Evidence):
     assert not evidence.errors
 
 
+def capture_completed(browser, args, actors, evidence: Evidence):
+    record = json.loads(args.capture_completed.read_text())
+    origin = args.origin.rstrip("/")
+    base = f"{origin}/api/v1/projects/{args.project}"
+    assert record["journey"]["visible_browser_journey"], "The source journey must have completed"
+    evidence.start("Refresh captures from completed acceptance records")
+    page = login(browser, evidence, origin, args.organization, "pilot-operator", actors["pilot-operator"])
+    expect(page.get_by_label("Infrastructure profile")).to_have_value(args.profile)
+    workspace = api_get(page, f"{base}/workspace?profile={args.profile}")
+    assert workspace["snapshot"]["mode"] == "native"
+    capture_inventory(page, evidence, workspace["snapshot"], "observed")
+
+    plan = api_get(page, f'{base}/plans/{record["plan_id"]}')["plan"]
+    select_plan(page, plan["id"])
+    page.get_by_role("button", name="Execution & verification", exact=True).click()
+    for action, expected in (("apply", "COMPLETED"), ("rollback", "ROLLED_BACK")):
+        verify_operation(page, evidence, base, plan, record[action], action, expected)
+    nav(page, "Evidence assistant")
+    page.get_by_role("button", name="Which domain controllers are present?", exact=True).click()
+    expect(page.get_by_text("is an observed controller.", exact=False).first).to_be_visible()
+    evidence.screenshot(page, "adie-evidence-assistant")
+
+    endpoint = next((item for item in workspace["snapshots"] if item["mode"] == "endpoint_import"), None)
+    if endpoint:
+        nav(page, "Infrastructure explorer")
+        page.get_by_label("Inventory snapshot").select_option(endpoint["id"])
+        page.get_by_role("button", name="Endpoints", exact=True).click()
+        page.locator("tbody .text-button").first.click()
+        expect(page.get_by_text("domain joined", exact=False).first).to_be_visible()
+        evidence.screenshot(page, "adie-windows-endpoint")
+    nav(page, "Identity lifecycle")
+    expect(page.get_by_role("heading", name="Lifecycle batches")).to_be_visible()
+    expect(page.get_by_role("table").get_by_text("Approved", exact=True).first).to_be_visible()
+    evidence.screenshot(page, "adie-identity-lifecycle")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_role("button", name="Open navigation").click()
+    nav(page, "Overview")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    evidence.passed("mobile_console_navigation")
+    evidence.passed("page_errors", len(evidence.errors))
+    assert not evidence.errors
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--origin", default="http://127.0.0.1:5173")
@@ -438,7 +483,9 @@ def main():
     parser.add_argument("--actors", type=Path, required=True)
     parser.add_argument("--chromium", type=Path)
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--resume-document", help="Reuse the recorded native snapshot and this previously uploaded fixture")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--resume-document", help="Reuse the recorded native snapshot and this previously uploaded fixture")
+    source.add_argument("--capture-completed", type=Path, help="Capture completed runs without replaying infrastructure changes")
     args = parser.parse_args()
     os.umask(0o077)
     args.evidence.mkdir(parents=True, exist_ok=True)
@@ -455,7 +502,10 @@ def main():
             browser = playwright.chromium.launch(**options)
             print(f"[browser] Chromium {browser.version}", flush=True)
             try:
-                journey(browser, args, actors, evidence)
+                if args.capture_completed:
+                    capture_completed(browser, args, actors, evidence)
+                else:
+                    journey(browser, args, actors, evidence)
             except Exception:
                 evidence.failure(browser)
                 raise

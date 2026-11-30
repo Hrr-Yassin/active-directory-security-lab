@@ -1,9 +1,10 @@
 from datetime import timedelta
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue, model_validator
 
-from .models import BaselineFinding, Contract, Snapshot, utcnow
+from .models import BaselineFinding, Contract, Key, Snapshot, utcnow
 
 MICROSOFT = "https://learn.microsoft.com/en-us/windows/security/operating-system-security/device-management/windows-security-configuration-framework/windows-security-baselines"
 LDAP = "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/ldap-signing"
@@ -14,22 +15,39 @@ Scope = Literal["directory", "dc", "workstation", "endpoint"]
 
 
 class Predicate(Contract):
-    section: str
-    key: str
+    section: Key
+    key: Key
     operator: Literal["eq", "ge", "le", "non_empty", "in"] = "eq"
     value: JsonValue
 
+    @model_validator(mode="after")
+    def operand(self) -> "Predicate":
+        if self.operator == "in" and (not isinstance(self.value, list) or not self.value):
+            raise ValueError("Membership predicates need a non-empty list")
+        if self.operator in {"ge", "le"} and type(self.value) not in {int, float}:
+            raise ValueError("Threshold predicates need a numeric value")
+        if self.value is None:
+            raise ValueError("A missing value cannot establish compliance")
+        return self
+
 
 class Control(Contract):
-    id: str
-    title: str
-    description: str
+    id: Key
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=1200)
     scope: Scope
     source: str
     severity: Literal["low", "medium", "high"]
-    predicates: list[Predicate]
-    recommendation: str
-    limitation: str = "Evaluates the selected evidence scope and collection time."
+    predicates: list[Predicate] = Field(max_length=20)
+    recommendation: str = Field(min_length=1, max_length=1200)
+    limitation: str = Field(default="Evaluates the selected evidence scope and collection time.", max_length=1600)
+
+    @model_validator(mode="after")
+    def source_link(self) -> "Control":
+        source = urlsplit(self.source)
+        if source.scheme not in {"http", "https"} or not source.hostname or source.username or source.password:
+            raise ValueError("Control sources require an HTTP(S) evidence reference")
+        return self
 
 
 def eq(section, key, expected) -> Predicate:
@@ -163,7 +181,7 @@ def built_in_controls() -> list[Control]:
     return controls
 
 
-def _evaluate(value, operator: str, expected) -> bool | None:
+def evaluate_value(value, operator: str, expected) -> bool | None:
     if value is None:
         return None
     match operator:
@@ -197,7 +215,7 @@ def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None) -> list[B
                 if section.evidence.visibility.usable and section.evidence.collected_at >= native_time:
                     value = section.values.get(predicate.key)
             observed[predicate.section + "/" + predicate.key] = value
-            predictions.append(_evaluate(value, predicate.operator, predicate.value))
+            predictions.append(evaluate_value(value, predicate.operator, predicate.value))
         applicable = {
             "directory": False if snapshot.mode == "endpoint_import" else True if snapshot.domain else None,
             "dc": role in (4, 5) if role is not None else None,
