@@ -72,7 +72,7 @@ class Store:
             conn.execute("PRAGMA journal_mode=WAL")
         with self.db(write=True) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            migrations = ("001_initial.sql", "002_model_usage.sql", "003_model_request_evidence.sql")
+            migrations = ("001_initial.sql", "002_model_usage.sql", "003_model_request_evidence.sql", "004_oidc_flow.sql")
             if not 0 <= version <= len(migrations):
                 raise RuntimeError("Unsupported database schema. Restore a compatible backup before starting.")
             for number, name in enumerate(migrations[version:], version + 1):

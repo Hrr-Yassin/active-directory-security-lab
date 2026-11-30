@@ -2,21 +2,22 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import cytoscape from 'cytoscape'
 import type { Core, ElementDefinition } from 'cytoscape'
 import { Crosshair, GitBranch, Layers3, Minus, Plus, Search } from 'lucide-react'
-import type { Edge, GraphContext, Snapshot, SnapshotSummary } from './api'
+import type { AccessDecision, Edge, GraphContext, Snapshot, SnapshotSummary } from './api'
 import { date, human, projectPath, request } from './api'
-import { Callout, Empty, EvidenceLink, Panel, PropertyTable, problem } from './ui'
+import { Badge, Callout, Empty, EvidenceLink, Panel, PropertyTable, problem } from './ui'
 import type { ShowEvidence } from './ui'
 
 const PERSPECTIVES = {
   topology: ['forest','domain','controller','site','ou','gpo','trust'],
   membership: ['user','group','computer','service_identity'],
-  access: ['user','group','computer','service_identity','domain','ou','resource','gpo'],
+  access: ['user','group','computer','service_identity','domain','ou','resource','gpo','well_known_principal','builtin_principal'],
 }
 type Perspective = keyof typeof PERSPECTIVES
 const COLORS: Record<string, string> = {
   forest: '#7267ed', domain: '#2f77e4', controller: '#13a387', site: '#cf9142', ou: '#5683e9', gpo: '#a668db',
   user: '#13a387', group: '#7868f0', computer: '#2f77e4', endpoint: '#cf9142', resource: '#d06c8e',
   service_identity: '#4994a0', trust: '#d06c8e',
+  well_known_principal: '#8194ae', builtin_principal: '#64758a',
 }
 
 function linked(snapshot: Snapshot, start: string, direction: 'from' | 'to') {
@@ -55,7 +56,9 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
   const [data, setData] = useState<GraphContext | null>(null)
   const [graphError, setGraphError] = useState('')
   const [conflictsOnly, setConflictsOnly] = useState(false)
-  const lookup = useMemo(() => new Map(snapshot.entities.map(node => [node.id, node])), [snapshot])
+  const [edgeType, setEdgeType] = useState('all')
+  const entities = useMemo(() => [...snapshot.entities, ...(data?.principals ?? [])], [snapshot, data])
+  const lookup = useMemo(() => new Map(entities.map(node => [node.id, node])), [entities])
   const conflicts = useMemo(() => new Map((data?.membership_conflicts ?? []).map(item => [edgeKey(item), item])), [data])
   const primary = lookup.get(selected)
   const effective = useMemo(() => primary ? linked(snapshot, primary.id, primary.kind === 'group' ? 'to' : 'from') : new Set<string>(),
@@ -73,11 +76,12 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
   useEffect(() => {
     if (!target.current) return
     const found = search.trim().toLowerCase()
-    const matching = new Set(snapshot.entities.filter(n => n.name.toLowerCase().includes(found)).map(n => n.id))
+    const matching = new Set(entities.filter(n => n.name.toLowerCase().includes(found)).map(n => n.id))
     let relationships = mode === 'access' ? data?.relationships ?? [] : snapshot.relationships.filter(relation =>
       mode === 'topology' ? relation.kind !== 'member_of' : relation.kind === 'member_of' && (!conflictsOnly || conflicts.has(edgeKey(relation))))
+    if (mode === 'access' && edgeType !== 'all') relationships = relationships.filter(relation => relation.kind === edgeType)
     const endpoints = new Set(relationships.flatMap(relation => [relation.source_id, relation.target_id]))
-    let nodes = snapshot.entities.filter(n => PERSPECTIVES[mode].includes(n.kind))
+    let nodes = entities.filter(n => PERSPECTIVES[mode].includes(n.kind))
     if (mode === 'access' || (mode === 'membership' && conflictsOnly)) nodes = nodes.filter(n => endpoints.has(n.id))
     if (found) {
       const related = new Set([...matching])
@@ -119,12 +123,12 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
     graph.current = cy
     setSize({ nodes: nodes.length, edges: relationships.length, capped })
     return () => { cy.destroy(); graph.current = null }
-  }, [snapshot, mode, search, dark, data, conflicts, conflictsOnly])
+  }, [snapshot, mode, search, dark, data, conflicts, conflictsOnly, edgeType, entities])
   function zoom(multiplier: number) {
     const cy = graph.current
     if (cy) cy.zoom({ level: cy.zoom() * multiplier, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } })
   }
-  return <div className="graph-grid">
+  return <div className="stack"><div className="graph-grid">
     <Panel title="Directory relationships" caption={`${size.nodes} visible nodes · ${size.edges} observed relationships${size.capped ? ' · refine search to explore beyond 200 nodes' : ''}`}
       action={<div className="inline-actions">
         <select aria-label="Graph snapshot" value={snapshot.id} onChange={event => onSnapshot(event.target.value)}>
@@ -136,7 +140,11 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
         </select>
       </div>}>
       <div className="table-toolbar"><label className="search"><Search size={17} /><input placeholder="Focus graph by object name" value={search} onChange={e => setSearch(e.target.value)} /></label>
-        <div className="inline-actions"><button className="icon-button" aria-label="Zoom out" onClick={() => zoom(.8)}><Minus size={18} /></button>
+        <div className="inline-actions">{mode === 'access' && <select aria-label="Access relationship type" value={edgeType}
+          onChange={event => { setEdgeType(event.target.value); setEdge(null) }}>
+          <option value="all">All permission types</option>
+          {['directory_ace','share_ace','ntfs_ace','policy_permission'].map(kind => <option key={kind} value={kind}>{human(kind)}</option>)}
+        </select>}<button className="icon-button" aria-label="Zoom out" onClick={() => zoom(.8)}><Minus size={18} /></button>
           <button className="icon-button" aria-label="Zoom in" onClick={() => zoom(1.25)}><Plus size={18} /></button>
           <button className="icon-button" aria-label="Fit graph" onClick={() => graph.current?.fit(undefined, 42)}><Crosshair size={18} /></button></div></div>
       <div className="graph-area" ref={target} aria-label="Interactive identity graph" />
@@ -145,7 +153,7 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
           Conflicts with approved requirements ({conflicts.size})</label>}</div>
       {graphError && <Callout tone="danger">{graphError}</Callout>}
       {mode === 'access' && data && <div className="panel-footer"><Callout>
-        Configured ACL entries and GPO permissions. {data.unmapped_acl_entries} entries reference identities or targets outside the graph.
+        {data.acl_resolution.resolved}/{data.acl_resolution.total} configured permission entries resolved. {data.unmapped_acl_entries} require more evidence.
       </Callout></div>}
     </Panel>
     <Panel title="Relationship inspector" caption="Provenance and observed scope">
@@ -166,5 +174,53 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
         <div className="panel-body"><Empty title="Select a node or relationship" detail="Inspect directory evidence and expand nested group membership." />
           <Callout>Membership paths reflect observed directory data. Effective access requires resource-side verification.</Callout></div>}
     </Panel>
-  </div>
+  </div>{mode === 'access' && data && <>
+    {data.acl_resolution.unresolved.length > 0 && <Panel title="Unresolved permission entries">
+      <div className="table-scroll"><table><thead><tr><th>Target</th><th>Entry</th><th>Reason</th><th>Evidence</th></tr></thead>
+        <tbody>{data.acl_resolution.unresolved.map((item, index) => <tr key={index}><td>{item.target}</td>
+          <td>{human(item.kind)} · {item.entry}</td><td>{human(item.reason)}</td>
+          <td><EvidenceLink id={item.evidence_id} show={show} /></td></tr>)}</tbody>
+      </table></div></Panel>}
+    <AccessInspector key={snapshot.id} snapshot={snapshot} project={project} show={show} />
+  </>}</div>
+}
+
+function AccessInspector({ snapshot, project, show }: { snapshot: Snapshot; project: string; show: ShowEvidence }) {
+  const [principal, setPrincipal] = useState('')
+  const [resource, setResource] = useState('')
+  const [operation, setOperation] = useState('list')
+  const [decision, setDecision] = useState<AccessDecision | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const users = snapshot.entities.filter(entity => entity.kind === 'user')
+  const resources = snapshot.entities.filter(entity => entity.kind === 'resource')
+  async function evaluate() {
+    setError(''); setDecision(null); setBusy(true)
+    try {
+      const query = new URLSearchParams({ principal_id: principal, resource_id: resource, operation })
+      setDecision(await request<AccessDecision>(projectPath(project, `/snapshots/${snapshot.id}/access?${query}`)))
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  return <Panel title="Effective access analysis" caption="Calculate candidate permissions from the selected snapshot">
+    <div className="panel-body stack compact">
+      <div className="columns">
+        <label>Directory user<select value={principal} onChange={event => { setPrincipal(event.target.value); setDecision(null) }}>
+          <option value="">Select user</option>{users.map(user => <option value={user.id} key={user.id}>{user.name}</option>)}
+        </select></label>
+        <label>SMB resource<select value={resource} onChange={event => { setResource(event.target.value); setDecision(null) }}>
+          <option value="">Select resource</option>{resources.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+        </select></label>
+      </div>
+      <div className="inline-actions"><select aria-label="Requested SMB action" value={operation}
+        onChange={event => { setOperation(event.target.value); setDecision(null) }}>
+        <option value="list">List root directory</option><option value="create">Create a file in root</option>
+      </select><button className="secondary" disabled={busy || !principal || !resource} onClick={() => void evaluate()}>
+        {busy ? 'Calculating…' : 'Calculate access'}</button></div>
+      {error && <Callout tone="danger">{error}</Callout>}
+      {decision && <><PropertyTable values={{ result: decision.status, share: decision.share, ntfs: decision.ntfs }} />
+        <p>{decision.reason}</p><Badge value="Snapshot calculation" />
+        {decision.evidence_ids.map(id => <EvidenceLink key={id} id={id} show={show} />)}</>}
+    </div>
+  </Panel>
 }

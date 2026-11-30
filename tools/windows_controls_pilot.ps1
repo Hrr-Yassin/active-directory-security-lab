@@ -23,6 +23,8 @@ $resource = Join-Path $folder 'Resource'
 $backup = Join-Path $folder 'Backup'
 $metadata = 'Disposable ADIE configuration acceptance ' + $tag
 $policyServer = @{ Server = $server; Domain = $domain.DNSRoot }
+$userNames = @{ member = 'AV3M' + $tag; inside = 'AV3I' + $tag; outside = 'AV3O' + $tag }
+$nestedName = 'AV3N' + $tag
 
 function Find-DirectoryObject([string]$Identity) {
     try { Get-ADObject -Identity $Identity -Server $server }
@@ -51,6 +53,21 @@ if ($options.mode -eq 'create') {
         $directoryObjects.Add($staff)
         $group = New-ADGroup -Name $management -SamAccountName $management -Path $rootDn -GroupScope Global -GroupCategory Security -Server $server -PassThru
         $directoryObjects.Add($group)
+        $testObjects = [Collections.Generic.List[object]]::new()
+        if ($options.behavior) {
+            $nested = New-ADGroup -Name $nestedName -SamAccountName $nestedName -Path $rootDn -GroupScope Global -GroupCategory Security -Server $server -PassThru
+            $directoryObjects.Add($nested)
+            $testObjects.Add(@{ role = 'nested'; dn = $nested.DistinguishedName; guid = [string]$nested.ObjectGUID })
+            foreach ($role in 'member','inside','outside') {
+                $name = $userNames[$role]
+                $parent = if ($role -eq 'inside') { $staffDn } else { $rootDn }
+                $user = New-ADUser -Name $name -SamAccountName $name -UserPrincipalName ($name + '@' + $domain.DNSRoot) -Enabled $false -Path $parent -Server $server -PassThru
+                $directoryObjects.Add($user)
+                $testObjects.Add(@{ role = $role; dn = $user.DistinguishedName; guid = [string]$user.ObjectGUID; account = $name })
+                if ($role -eq 'member') { Add-ADGroupMember -Identity $nested.ObjectGUID -Members $user -Server $server }
+            }
+            Add-ADGroupMember -Identity $group.ObjectGUID -Members $nested -Server $server
+        }
         $gpo = New-GPO -Name $label -Comment $metadata @policyServer
         $null = New-Item -ItemType Directory -Path $folder
         Assert-PrivateFolder
@@ -74,7 +91,7 @@ if ($options.mode -eq 'create') {
             staff_dn = $staffDn; staff_id = [string]$staff.ObjectGUID
             group_id = [string]$group.ObjectGUID; group_sid = [string]$group.SID
             gpo_id = [string]$gpo.Id; gpo_name = $label
-            share = $share.Name; local_path = $resource; backup_id = [string]$saved.Id
+            share = $share.Name; local_path = $resource; backup_id = [string]$saved.Id; tests = @($testObjects.ToArray())
         } | ConvertTo-Json -Compress
     } catch {
         if ($share) { Remove-SmbShare -InputObject $share -Force }
@@ -94,6 +111,13 @@ $identity[$rootDn] = $expected.scope_id
 $identity[$policyDn] = $expected.policy_id
 $identity[$staffDn] = $expected.staff_id
 $identity[$groupDn] = $expected.group_id
+foreach ($test in @($expected.tests | Where-Object { $_ })) {
+    $name = if ($test.role -eq 'nested') { $nestedName } else { $userNames[[string]$test.role] }
+    $parent = if ($test.role -eq 'inside') { $staffDn } else { $rootDn }
+    $testDn = 'CN=' + $name + ',' + $parent
+    if (-not $name -or $test.dn -ine $testDn -or $testDn -in $identity.Keys) { throw 'Unexpected test identity.' }
+    $identity[$testDn] = $test.guid
+}
 $actual = @(Get-ADObject -SearchBase $rootDn -SearchScope Subtree -Filter * -Server $server)
 if ($actual.Count -ne $identity.Count -or @($actual | Where-Object { $identity[$_.DistinguishedName] -ne [string]$_.ObjectGUID }).Count) {
     throw 'Unexpected objects or identity replacement in the disposable OU.'
@@ -113,6 +137,9 @@ if (@(Get-ChildItem -LiteralPath $resource -Force).Count -or
 Remove-SmbShare -InputObject $share[0] -Force
 Remove-GPO -Guid $gpo.Id @policyServer -Confirm:$false
 Remove-Item -LiteralPath $folder -Recurse -Force
+foreach ($test in @($expected.tests | Where-Object { $_ })) {
+    Remove-ADObject -Identity ([guid]$test.guid) -Server $server -Confirm:$false
+}
 foreach ($dn in $groupDn,$policyDn,$staffDn,$rootDn) {
     Remove-ADObject -Identity ([guid]$identity[$dn]) -Server $server -Confirm:$false
 }

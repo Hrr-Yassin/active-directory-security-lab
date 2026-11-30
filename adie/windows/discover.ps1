@@ -301,6 +301,7 @@ Observe 'delegation' 'DirectoryEntry.ObjectSecurity' {
 Observe 'resource' 'Get-SmbShareAccess / Get-Acl' {
     $rows = [Collections.Generic.List[object]]::new()
     $unread = 0
+    $domainControllerSam = (Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4
     foreach ($name in @($options.resource_shares)) {
         try {
             $share = Get-SmbShare -Name $name
@@ -312,6 +313,7 @@ Observe 'resource' 'Get-SmbShareAccess / Get-Acl' {
             Add-Entity 'resource' 'resource' @{ Name = $name } @{
                 path = $share.Path; encrypted = [bool]$share.EncryptData; share_access = $access; ntfs_acl = (Format-Aces $acl.Access)
                 ntfs_canonical = [bool]$acl.AreAccessRulesCanonical; ntfs_inheritance_protected = [bool]$acl.AreAccessRulesProtected
+                directory_controller_sam = [bool]$domainControllerSam
             } ('smb:' + $server + '/' + $name)
             $rows.Add(@{ name = $name; share_entries = $access.Count; owner = $acl.Owner })
         } catch { $unread++ }

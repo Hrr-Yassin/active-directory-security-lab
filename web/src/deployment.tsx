@@ -1,11 +1,22 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, CircleCheck, ClipboardCheck, Clock3, FileCode2, GitCompareArrows, GitMerge, Play, RotateCcw, ScanLine, ShieldCheck } from 'lucide-react'
 import { date, display, human, json, projectPath, request } from './api'
-import type { AuditEntry, Finding, Impact, Operation, PlanDetail, Task, Workspace } from './api'
+import type { AuditEntry, Finding, Impact, Intent, Operation, PlanDetail, Task, Workspace } from './api'
 import { Badge, Callout, Empty, EvidenceLink, Modal, Panel, problem, Wait } from './ui'
 import type { Notify, ShowEvidence } from './ui'
 
 type Capable = (action: string) => boolean
+
+function expectedState(value: unknown) {
+  if (value && typeof value === 'object' && 'type' in value && value.type === 'business') {
+    const requirement = value as Extract<Intent, { type: 'business' }>
+    return <>
+      <strong>{human(requirement.effect)} · {requirement.action}</strong>
+      {requirement.constraints.length > 0 && <small>{requirement.constraints.join(' · ')}</small>}
+    </>
+  }
+  return display(value)
+}
 
 export function Comparison({ workspace, project, show, navigate }: {
   workspace: Workspace; project: string; show: ShowEvidence; navigate: (route: string) => void
@@ -36,7 +47,7 @@ export function Comparison({ workspace, project, show, navigate }: {
       {busy ? <Wait label="Comparing configurations" /> : error ? <div className="panel-body"><Callout tone="danger">{error}</Callout></div> :
         <div className="table-scroll"><table><thead><tr><th>Target / requirement</th><th>Result</th><th>Expected</th><th>Observed</th><th>Evidence</th></tr></thead>
           <tbody>{rows.map(result => <tr key={result.requirement_id}><td><strong>{result.target}</strong><small>{result.requirement_id}</small></td>
-            <td><Badge value={result.status} /></td><td>{display(result.expected)}</td><td>{display(result.observed)}</td>
+            <td><Badge value={result.status} /></td><td>{expectedState(result.expected)}</td><td>{display(result.observed)}</td>
             <td>{result.evidence_ids.map(id => <EvidenceLink id={id} key={id} show={show} />)}{result.detail && <small>{result.detail}</small>}</td>
           </tr>)}</tbody></table></div>}
     </Panel>
@@ -82,6 +93,17 @@ function ImpactPanel({ impact, show }: { impact: Impact; show: ShowEvidence }) {
         {!!impact.evidence_ids.length && <EvidenceLink id={impact.evidence_ids[0]} show={show}>Inspect simulation source</EvidenceLink>}
       </div>
     </Panel></div>
+    {!!impact.access_projections?.length && <Panel title="Projected resource access" caption="Candidate permissions from the versioned snapshot">
+      <div className="table-scroll"><table><thead><tr><th>Principal</th><th>Resource</th><th>AS-IS</th><th>Projected</th><th>Evidence</th></tr></thead>
+        <tbody>{impact.access_projections.map(item => <tr key={`${item.principal_id}/${item.resource_id}`}>
+          <td className="compact-mono">{item.principal_id}</td><td>{item.resource_id}</td>
+          <td><Badge value={item.before} /></td><td><Badge value={item.after} /></td>
+          <td>{item.evidence_ids[0] && <EvidenceLink id={item.evidence_ids[0]} show={show} />}</td>
+        </tr>)}</tbody></table></div>
+      {Boolean(impact.access_pairs_not_evaluated) && <div className="panel-footer"><Callout>
+        {impact.access_pairs_not_evaluated} additional principal and resource pairs have no projection.
+      </Callout></div>}
+    </Panel>}
   </div>
 }
 
@@ -121,12 +143,13 @@ function OperationTable({ operations }: { operations: Operation[] }) {
   const [selected, setSelected] = useState<Operation | null>(null)
   if (!operations.length) return <Empty title="No executable operations" detail="Review the comparison and any plan blockers." />
   return <><div className="table-scroll"><table><thead><tr><th>Operation</th><th>Target</th><th>Change</th><th>Risk</th><th>Source</th></tr></thead><tbody>
-    {operations.map(op => <tr key={op.id}><td><button className="text-button" onClick={() => setSelected(op)}>{human(op.kind)}</button></td>
+    {operations.map(op => <tr key={op.id}><td><button className="text-button" onClick={() => setSelected(op)}>{human(op.control?.target.kind ?? op.kind)}</button></td>
       <td><strong>{op.target.path}</strong>{op.member && <small>{op.member.path}</small>}</td><td>{display(op.after)}</td>
       <td><Badge value={op.risk} /></td><td className="compact-mono">{op.requirement_id}</td></tr>)}
   </tbody></table></div>{selected && <Modal title="Operation review" close={() => setSelected(null)}><div className="stack compact">
-    <div className="split-toolbar"><h3>{human(selected.kind)} · {selected.target.path}</h3><Badge value={selected.risk} /></div>
-    <pre>{JSON.stringify({ before: selected.before, after: selected.after, dependencies: selected.dependencies }, null, 2)}</pre>
+    <div className="split-toolbar"><h3>{human(selected.control?.target.kind ?? selected.kind)} · {selected.target.path}</h3><Badge value={selected.risk} /></div>
+    <pre>{JSON.stringify({ target: selected.control?.target, before: selected.control ? (selected.before as { value: unknown })?.value : selected.before,
+      after: selected.after, dependencies: selected.dependencies }, null, 2)}</pre>
     <p><strong>Required privilege</strong> {selected.privilege}</p><p><strong>Verification</strong> {selected.verification}</p>
     <p><strong>Rollback</strong> {selected.rollback}</p>
   </div></Modal>}</>

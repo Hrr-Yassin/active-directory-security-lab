@@ -160,7 +160,10 @@ def test_model_consent_source_and_draft_adoption(running, monkeypatch):
             "profile": "directory", "name": "Premature", "requirement_ids": [adopted["requirement_id"]],
         }).status_code == 422
         summary = operator.get(PROJECT + "/inference/status").json()["usage"]
-        assert summary == {"attempts": 1, "tokens": 275, "cost_micros": 0, "estimated_attempts": 0}
+        assert {key: summary[key] for key in ("attempts", "tokens", "cost_micros", "estimated_attempts", "completed")} == {
+            "attempts": 1, "tokens": 275, "cost_micros": 0, "estimated_attempts": 0, "completed": 1,
+        }
+        assert summary["duration_ms"] >= 0
 
 
 def test_publish_requires_cross_document_conflict_resolution(running):
@@ -196,6 +199,15 @@ def test_integration_is_scoped_sanitized_and_has_no_write_capability(running):
         event = reader.get(path).json()["events"][0]
         assert event["type"] == "configuration_drift"
         assert set(event) == {"source", "schema_version", "sequence", "timestamp", "type", "severity"}
+        latest = reader.get(path, params={"version": 2})
+        assert latest.status_code == 200
+        stable = latest.json()["events"][0]
+        assert stable["schema_version"] == 2 and stable["event_id"] == reader.get(path + "?version=2").json()["events"][0]["event_id"]
+        acknowledgment = {"event_id": stable["event_id"], "sequence": stable["sequence"],
+                          "consumer": "fixture-collector", "disposition": "accepted"}
+        assert reader.post(path + "/receipt", json=acknowledgment | {"event_id": "0"*64}).status_code == 404
+        assert reader.post(path + "/receipt", json=acknowledgment).json()["attempts"] == 1
+        assert reader.post(path + "/receipt", json=acknowledgment).json()["attempts"] == 1
         ndjson = reader.get(path + "?format=ndjson")
         assert json.loads(ndjson.text) == event
         assert ndjson.headers["X-ADIE-Next-Sequence"]

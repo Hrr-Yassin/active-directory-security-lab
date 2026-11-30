@@ -193,7 +193,8 @@ def aces_decision(entries, resolver: PrincipalResolver, resource: Entity, token:
             unknown = True
             continue
         if principal.sid.startswith("S-1-5-32-") and principal.sid not in token:
-            unknown = True  # Membership may be local to the resource server.
+            unknown |= not (resource.attributes.get("directory_controller_sam") is True
+                            and principal.category == "collected_identity")
             continue
         if principal.sid not in token:
             continue

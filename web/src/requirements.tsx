@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ClipboardList, Code2, FileText, Layers3, Search, UploadCloud } from 'lucide-react'
-import type { Desired, DesiredChange, DocumentDetail, DocumentRecord, Intent, ModelSuggestion, ProviderStatus, Requirement, RequirementKnowledge, Workspace } from './api'
+import type { Desired, DesiredChange, DocumentDetail, DocumentRecord, GreenfieldPlan, Intent, ModelSuggestion, Profile, ProviderStatus, Requirement, RequirementKnowledge, Workspace } from './api'
 import { date, display, human, json, projectPath, request } from './api'
 import { Badge, Callout, Empty, Modal, Panel, problem, Wait } from './ui'
 import type { Notify } from './ui'
@@ -11,6 +11,7 @@ export function intentLabel(intent: Intent | null) {
   if (intent.type === 'object') return `${intent.disabled ? (intent.require_existing ? 'Deactivate' : 'Stage disabled') : human(intent.target.kind)} · ${intent.target.path}`
   if (intent.type === 'assertion') return `${intent.deployment_gate ? 'Gate' : 'Assert'} · ${intent.section}/${intent.attribute} ${intent.operator} ${display(intent.expected)}`
   if (intent.type === 'business') return `${human(intent.family)} · ${intent.subject}`
+  if (intent.type === 'windows_control') return `Windows control · ${intent.control} → ${intent.desired === null ? 'Absent' : display(intent.desired)}`
   return `${human(intent.category)} · ${intent.subject}`
 }
 
@@ -109,7 +110,7 @@ export function Documents({ project, purpose, refresh, notify, capable }: {
     {!lifecycle && detail && provider?.configured && capable('review') && <ModelReview
       key={detail.document.id} detail={detail} provider={provider} project={project} notify={notify}
       refresh={() => read(detail.document.id)} />}
-    {review && <ReviewDialog requirement={review} canReview={capable('review')} close={() => setReview(null)} save={async data => {
+    {review && <ReviewDialog requirement={review} project={project} canReview={capable('review')} close={() => setReview(null)} save={async data => {
       await request(projectPath(project, `/requirements/${review.requirement_id}/review`), json('POST', data))
       await read(selected); refresh(); setReview(null); notify('Requirement review saved', 'success')
     }} />}
@@ -235,13 +236,22 @@ function ModelReview({ detail, provider, project, notify, refresh }: {
   </Panel>
 }
 
-function ReviewDialog({ requirement, canReview, close, save }: { requirement: Requirement; canReview: boolean; close: () => void; save: (data: unknown) => Promise<void> }) {
+function ReviewDialog({ requirement, project, canReview, close, save }: { requirement: Requirement; project: string; canReview: boolean; close: () => void; save: (data: unknown) => Promise<void> }) {
   const [owner, setOwner] = useState(requirement.owner ?? '')
   const [scope, setScope] = useState(requirement.scope ?? '')
   const [note, setNote] = useState(requirement.review_note ?? '')
   const [typed, setTyped] = useState(requirement.intent ? JSON.stringify(requirement.intent, null, 2) : '')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [profiles, setProfiles] = useState<Profile[]>([])
+  const [controlId, setControlId] = useState('')
+  useEffect(() => {
+    if (canReview) void request<Profile[]>(projectPath(project, '/profiles')).then(setProfiles).catch(e => setError(problem(e)))
+  }, [canReview, project])
+  const controls = profiles.flatMap(profile => profile.windows_controls.map(control => ({
+    ...control, key: `${profile.id}/${control.id}`, label: profile.label,
+  })))
+  const enrolled = controls.find(item => item.key === controlId)
   async function decide(decision: 'approve' | 'reject') {
     setBusy(true); setError('')
     try {
@@ -261,6 +271,19 @@ function ReviewDialog({ requirement, canReview, close, save }: { requirement: Re
       {canReview && requirement.state !== 'REJECTED' && <>
         <div className="columns"><label>Business owner<input value={owner} onChange={e => setOwner(e.target.value)} /></label>
           <label>Approved scope<input value={scope} onChange={e => setScope(e.target.value)} /></label></div>
+        {controls.length > 0 && <details><summary>Map to an enrolled Windows control</summary>
+          <div className="columns">
+            <label>Windows control<select value={controlId} onChange={event => setControlId(event.target.value)}>
+              <option value="">Select control</option>{controls.map(control => <option key={control.key} value={control.key}>
+                {control.label} · {control.id} · {human(control.family)}</option>)}
+            </select></label>
+            {enrolled && <label>Desired value<select key={enrolled.key} defaultValue="" onChange={event => {
+              if (event.target.value) setTyped(JSON.stringify({ type: 'windows_control', control: enrolled.id, desired: JSON.parse(event.target.value) }, null, 2))
+            }}><option value="">Select value</option>
+              {enrolled.values.map(value => <option key={JSON.stringify(value)} value={JSON.stringify(value)}>{value === null ? 'Absent' : display(value)}</option>)}
+            </select></label>}
+          </div>
+        </details>}
         <label>Typed intent<textarea className="mono" rows={7} value={typed} onChange={e => setTyped(e.target.value)} /></label>
         <label>Clarification note<textarea rows={2} value={note} onChange={e => setNote(e.target.value)} /></label>
         {error && <Callout tone="danger">{error}</Callout>}
@@ -279,6 +302,7 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
   const [source, setSource] = useState('')
   const [items, setItems] = useState<Requirement[]>([])
   const [included, setIncluded] = useState(new Set<string>())
+  const [visitedSources, setVisitedSources] = useState(new Set<string>())
   const [name, setName] = useState('')
   const [format, setFormat] = useState('yaml')
   const [code, setCode] = useState('')
@@ -292,17 +316,29 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
     return request<Desired[]>(projectPath(project, '/desired?profile=' + workspace.active_profile)).then(setVersions)
   }
   useEffect(() => {
+    setIncluded(new Set()); setVisitedSources(new Set())
+  }, [project])
+  useEffect(() => {
     void request<DocumentRecord[]>(projectPath(project, '/documents')).then(values => { setDocuments(values); setSource(values[0]?.id ?? '') })
       .catch(e => notify(problem(e), 'danger'))
     void fetchVersions()?.catch(e => notify(problem(e), 'danger'))
   }, [project, workspace.active_profile, workspace.desired?.id])
   useEffect(() => {
-    if (!source) { setItems([]);setIncluded(new Set()); return }
-    void request<DocumentDetail>(projectPath(project, '/documents/' + source)).then(result => {
-      const approved = result.requirements.filter(req => req.state === 'APPROVED')
+    if (!source) { setItems([]); return }
+    let active = true
+    void Promise.all([
+      request<DocumentDetail>(projectPath(project, '/documents/' + source)),
+      request<RequirementKnowledge>(projectPath(project, '/requirements/knowledge')),
+    ]).then(([result, knowledge]) => {
+      if (!active) return
+      const current = new Set(knowledge.requirements.map(item => item.requirement_id))
+      const approved = result.requirements.filter(req => req.state === 'APPROVED' && current.has(req.requirement_id)
+        && !knowledge.superseded.includes(req.requirement_id))
       setItems(approved)
-      setIncluded(new Set(approved.map(req => req.requirement_id)))
+      if (!visitedSources.size) setIncluded(new Set(approved.map(req => req.requirement_id)))
+      setVisitedSources(previous => new Set([...previous, source]))
     }).catch(e => notify(problem(e), 'danger'))
+    return () => { active = false }
   }, [project, source])
   useEffect(() => {
     if (!chosen) { setCode(''); return }
@@ -340,6 +376,7 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
           }} /><span>{intentLabel(item.intent)}</span></label>)}</div>
             : <Empty title="No approved requirements" detail="Review an uploaded enterprise document before publishing." />}
           <button className="primary" onClick={publish} disabled={busy || !included.size || !name.trim() || !workspace.active_profile}><Layers3 size={17} /> Publish desired state</button>
+          {included.size > 0 && <small>{included.size} approved requirements selected across sources</small>}
         </div> : <div className="panel-body"><Callout>Publishing a configuration requires an approver role.</Callout></div>}
       </Panel>
       <Panel title="Architecture specification" caption={chosen ? `Configuration v${chosen.version} · published by ${chosen.approved_by}` : 'No approved configuration published'}>
@@ -350,6 +387,7 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
           <Empty title="No architecture published" detail="Approved objects, memberships and design intent appear here after publication." />}
       </Panel>
     </div>
+    <Greenfield project={project} desiredId={chosen?.id} canPublish={capable('publish')} notify={notify} />
     {chosen && <Panel title="Declarative configuration" caption="Version-bound Active Directory as Code" action={<select aria-label="Declarative format" value={format} onChange={e => setFormat(e.target.value)}>
       <option value="yaml">YAML</option><option value="json">JSON</option></select>}>
       <div className="panel-body"><pre className="code-preview"><Code2 size={16} />{'\n' + code}</pre></div>
@@ -365,4 +403,49 @@ export function Architecture({ workspace, project, capable, notify, refresh }: {
       </table></div> : <div className="panel-body"><p>{changes ? 'The selected revisions contain the same intents.' : 'Choose a version to inspect its changes.'}</p></div>}
     </Panel>}
   </div>
+}
+
+function Greenfield({ project, desiredId, canPublish, notify }: { project: string; desiredId?: string; canPublish: boolean; notify: Notify }) {
+  const [plans, setPlans] = useState<GreenfieldPlan[]>([])
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const path = projectPath(project, '/greenfield/plans')
+  const plan = plans[0]
+  useEffect(() => {
+    setPlans([]); setError('')
+    void request<GreenfieldPlan[]>(path).then(setPlans).catch(cause => setError(problem(cause)))
+  }, [path])
+  async function save() {
+    setBusy(true); setError('')
+    try {
+      const design = JSON.parse(draft)
+      const created = await request<GreenfieldPlan>(path, json('POST', { ...design, desired_id: desiredId ?? null }))
+      setPlans(previous => [created, ...previous]); notify('Greenfield design recorded', 'success')
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  function download() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url; link.download = 'adie-greenfield-plan.json'; link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 0)
+  }
+  return <Panel title="Greenfield designer" action={plan && <button className="secondary" onClick={download}>Export plan</button>}>
+    <div className="panel-body stack compact">
+      {error && <Callout tone="danger">{error}</Callout>}
+      {canPublish && <details><summary>Review a forest design</summary>
+        <label>Greenfield design JSON<textarea value={draft} onChange={event => setDraft(event.target.value)} rows={4}
+          placeholder='{"name":"New directory design"}' className="mono" /></label>
+        <button className="primary" disabled={busy || !draft.trim()} onClick={() => void save()}>Compile greenfield design</button>
+      </details>}
+      {plan && <>
+        <div className="split-toolbar"><strong>{plan.design.name}</strong><Badge value={plan.status} /></div>
+        {plan.design.forest && <span>{plan.design.forest} · {plan.design.domains.length} domains · {plan.design.sites.length} sites</span>}
+        {plan.missing.map(item => <Callout key={item} tone="warning">{item}</Callout>)}
+        <ol>{plan.stages.map(stage => <li key={stage.id}><strong>{human(stage.id)}</strong> · {stage.description}
+          {stage.dependencies.length > 0 && <small> Dependencies · {stage.dependencies.map(human).join(', ')}</small>}</li>)}</ol>
+      </>}
+    </div>
+  </Panel>
 }

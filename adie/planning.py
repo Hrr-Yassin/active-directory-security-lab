@@ -527,7 +527,7 @@ def project_resource(snapshot: Snapshot, operation: WindowsOperation, resolver: 
     if not isinstance(seen, list):
         return None
     candidates = [
-        index for index, entry in enumerate(seen) if isinstance(entry, dict) and entry.get("access", "").casefold() == "allow"
+        index for index, entry in enumerate(seen) if isinstance(entry, dict) and str(entry.get("access", "")).casefold() == "allow"
         and not entry.get("inherited") and resolver.resolve(entry, resource.evidence).sid == target.trustee.sid
     ]
     if operation.after and not candidates:
@@ -649,12 +649,12 @@ def simulate(snapshot: Snapshot, plan: Plan) -> Impact:
                 if edge.kind == "linked_policy" and edge.source_id == parent:
                     policy_names.add(names[edge.target_id][1])
                     evidence.add(edge.evidence_id)
-    group_names = {names[key][1].casefold() for key in affected if names.get(key, ("", ""))[0] == "group"}
     affected_group_ids = {key for key in affected if names.get(key, ("", ""))[0] == "group"}
     for entity in snapshot.entities:
         if entity.kind != "resource" or not entity.evidence.visibility.usable:
             continue
-        acls = [entry for field in ("share_access", "ntfs_acl") for entry in entity.attributes.get(field, [])]
+        layer_acls = [entity.attributes.get(field) for field in ("share_access", "ntfs_acl")]
+        acls = [entry for layer in layer_acls if isinstance(layer, list) for entry in layer]
         principals = [resolver.resolve(entry, entity.evidence).entity for entry in acls if isinstance(entry, dict)]
         if any(item and item.id in affected_group_ids for item in principals):
             resource_names.add(entity.name)

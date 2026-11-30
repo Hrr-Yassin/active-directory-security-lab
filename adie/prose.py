@@ -53,10 +53,10 @@ RESOURCE = re.compile(
     r"(?P<unc>\\\\[\w.-]+\\[\w$.-]+)", re.I,
 )
 AUTHORITY = re.compile(
-    r"\b(?:approved by|approval (?:of|from|by)|approv[ée]e? par|validation (?:de la|des|du|de)|"
+    r"\b(?:approved by|approval (?:of|from|by)|approuv[ée]e? par|validation (?:de la|des|du|de)|"
     r"accord (?:de la|des|du|de))\s+([^.,;!?]{1,120})", re.I,
 )
-APPROVES = re.compile(r"\b(?:approv\w*|validat\w*|grant approval|approve|authori[sz]ation)\b", re.I)
+APPROVES = re.compile(r"\b(?:approv\w*|approuv\w*|validat\w*|grant approval|authori[sz]ation)\b", re.I)
 VERIFY = re.compile(r"\b(?:verify|test|v[ée]rifier|tester|confirm)\s+([^.!?;]{1,180})", re.I)
 FAMILIES = (
     ("audit", r"audit(?:ed|er|s)?|audit logs?|journalisation|journaux|tra[çc]abilit[ée]"),

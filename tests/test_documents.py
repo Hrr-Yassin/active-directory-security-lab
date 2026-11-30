@@ -74,6 +74,18 @@ def test_prose_keeps_language_conditions_and_clause_citations():
         build_items([root, denial, access])
 
 
+def test_french_approval_points_to_the_authority_and_supporting_resource():
+    document = parse_document("validation.txt", (
+        "Les équipes doivent pouvoir accéder au partage Catalogue.\n"
+        "Toute nouvelle attribution doit être approuvée par la responsable des stocks."
+    ).encode())
+    access, approval = extract(document)
+    assert approval.intent.effect == "require"
+    assert approval.intent.resource == "Catalogue"
+    assert approval.intent.approval_authorities == ["la responsable des stocks"]
+    assert approval.supporting_sources == [access.source]
+
+
 @pytest.mark.parametrize("name,data", [
     ("bad.yaml", b"a: &anchor build\nb: *anchor"),
     ("bad.json", b'{"requirement":"OU One","requirement":"OU Two"}'),

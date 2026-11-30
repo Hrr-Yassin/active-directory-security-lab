@@ -6,17 +6,21 @@ export interface Edge { source_id: string; target_id: string; kind: string; evid
 export interface GraphContext {
   relationships: Edge[]
   unmapped_acl_entries: number
+  principals: Entity[]
+  acl_resolution: { total: number; resolved: number; categories: Record<string, number>; unresolved: { kind: string; target: string; entry: number; reason: string; principal_reason: string; evidence_id: string }[] }
   membership_conflicts: { source_id: string; target_id: string; requirement_id: string; evidence_ids: string[] }[]
 }
 export interface Snapshot { id: string; version: number; profile: string; mode: string; collected_at: string; domain: string | null; base_dn: string | null; sections: Record<string, Fact>; entities: Entity[]; relationships: Edge[] }
 export interface SnapshotSummary { id: string; version: number; mode: string; collected_at: string; entity_count: number; domain: string | null; visibility: Record<string, number> }
-export interface Profile { id: string; label: string; domain: string; scope: string | null; execution: boolean; poll_seconds: number }
+export interface WindowsEnrollment { id: string; family: string; values: (number | boolean | null)[] }
+export interface Profile { id: string; label: string; domain: string; scope: string | null; execution: boolean; poll_seconds: number; connectors: string[]; windows_controls: WindowsEnrollment[] }
 export interface Task { id: string; kind: string; reference: string | null; status: string; actor: string; detail: string | null; active_operation: string | null; created_at: string; started_at: string | null; finished_at: string | null }
 export interface Ref { kind: string; path: string }
 export type Intent = { type: 'object'; target: Ref; description?: string | null; disabled?: boolean | null; require_existing?: boolean }
   | { type: 'membership'; member: Ref; group: Ref; present: boolean; require_existing?: boolean }
   | { type: 'design'; category: string; subject: string; specification: string }
   | { type: 'business'; family: string; subject: string; action: string; actors: string[]; resource: string | null; effect: string; modality: string; access_level: string; constraints: string[]; exceptions: string[]; approval_authorities: string[]; verification: string[] }
+  | { type: 'windows_control'; control: string; desired: number | boolean | null }
   | { type: 'assertion'; section: string; attribute: string; operator: string; expected: unknown; deployment_gate: boolean }
 export interface SourceSpan { document_sha256: string; reference: string; start: number; end: number; language: 'en' | 'fr' | 'mixed' | 'und' }
 export interface Requirement { requirement_id: string; source_ref: string; original: string; owner: string | null; state: string; priority: string; scope: string | null; intent: Intent | null; questions: string[]; dependencies: string[]; review_note: string | null; source?: SourceSpan | null; supporting_sources?: SourceSpan[]; interpretation?: { origin: string; intent: Intent; meaning: Extract<Intent, { type: 'business' }> | null } | null }
@@ -31,14 +35,16 @@ export interface ModelSuggestion { id: string; provider: string; source_ref: str
 export interface DocumentDetail { document: DocumentRecord & { segments: { reference: string; text: string }[] }; requirements: Requirement[]; suggestions?: ModelSuggestion[] }
 export type ProviderStatus = { configured: false } | {
   configured: true; provider: string; mode: 'local' | 'remote'; model: string; daily_tokens: number; daily_cost_micros: number;
-  usage: { attempts: number; tokens: number; cost_micros: number; estimated_attempts: number }
+  usage: { attempts: number; tokens: number; cost_micros: number; estimated_attempts: number; completed: number; duration_ms: number }
 }
 export interface Desired { id: string; version: number; name: string; profile: string; approved_by: string; approved_at: string; requirements: { requirement_id: string; intent: Intent }[] }
 export interface DesiredChange { target: string; change: string; before: Intent | null; after: Intent | null; requirement_ids: string[] }
 export interface Finding { requirement_id: string; target: string; expected: unknown; observed: unknown; status: string; evidence_ids: string[]; detail: string }
-export interface Operation { id: string; kind: string; target: Ref; member: Ref | null; before: unknown; after: unknown; requirement_id: string; privilege: string; dependencies: string[]; risk: string; verification: string; rollback: string }
+export interface Operation { id: string; kind: string; target: Ref; member?: Ref | null; control?: { id: string; target: { kind: string } & Record<string, unknown> }; before: unknown; after: unknown; requirement_id: string; privilege: string; dependencies: string[]; risk: string; verification: string; rollback: string }
 export interface Plan { id: string; profile: string; snapshot_id: string; desired_id: string; desired_version: number; requested_by: string; created_at: string; scope_dn: string; scope_id: string; operations: Operation[]; blockers: string[]; digest: string }
-export interface Impact { affected_users: string[]; affected_computers: string[]; affected_groups: string[]; affected_policies: string[]; related_resources: string[]; introduced_cycles: string[]; hypotheses: string[]; evidence_ids: string[]; risk: string; risk_factors: string[] }
+export interface AccessDecision { status: string; share: string; ntfs: string; reason: string; evidence_ids: string[] }
+export interface GreenfieldPlan { id: string; created_at: string; design: { name: string; forest?: string; domains: { dns_name: string; parent: string | null }[]; sites: { name: string; subnets: string[] }[] }; missing: string[]; status: string; stages: { id: string; description: string; dependencies: string[]; status: string }[] }
+export interface Impact { affected_users: string[]; affected_computers: string[]; affected_groups: string[]; affected_policies: string[]; related_resources: string[]; introduced_cycles: string[]; hypotheses: string[]; evidence_ids: string[]; risk: string; risk_factors: string[]; projected_changes?: { operation_id: string; target: string; before: unknown; after: unknown }[]; access_projections?: { principal_id: string; resource_id: string; before: string; after: string; evidence_ids: string[] }[]; access_pairs_not_evaluated?: number }
 export interface Approval { approver: string; requester: string; plan_digest: string; expires_at: string }
 export interface Receipt { operation_id: string; status: string; evidence_id: string; timestamp: string; code: string | null; observed: unknown }
 export interface PlanDetail { plan: Plan; simulation: Impact; approvals: Partial<Record<'apply' | 'rollback', Approval>>; runs: { task: Task; receipts: Receipt[]; verification: { source?: string; method: string; collected_at?: string; checks: { operation_id: string; status: string; evidence_id: string }[] } | null; preflight?: { findings: Finding[]; observations: Record<string, Fact> } | null }[] }

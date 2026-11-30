@@ -150,6 +150,23 @@ function Read-Share($Target, $Resource, $Group) {
     }
 }
 
+function Canonical-DirectoryRuns($Entries) {
+    # AD DS can reorder equally ranked ACEs when it persists a DACL. Keep the
+    # order of access types and the explicit/inherited boundary.
+    $run = [Collections.Generic.List[string]]::new()
+    $rank = $null
+    foreach ($item in $Entries) {
+        $next = [string]$item.type + '/' + [string]$item.inherited
+        if ($null -ne $rank -and $next -ne $rank) {
+            $run | Sort-Object -CaseSensitive
+            $run.Clear()
+        }
+        $run.Add((ConvertTo-Json -InputObject $item -Depth 8 -Compress))
+        $rank = $next
+    }
+    $run | Sort-Object -CaseSensitive
+}
+
 function Read-Dacl($Target, $Acl, $Rule, $Identity, $Handle) {
     $core = [Security.AccessControl.AccessControlSections]::Access
     $underlying = [Security.AccessControl.RawSecurityDescriptor]::new($Acl.GetSecurityDescriptorBinaryForm(), 0)
@@ -176,10 +193,16 @@ function Read-Dacl($Target, $Acl, $Rule, $Identity, $Handle) {
                 inheritance = [int]$actual.InheritanceFlags; propagation = [int]$actual.PropagationFlags; rule = $specific }
         }
     )
-    if ($ours -gt 1) { throw 'Duplicate pilot ACEs require manual reconciliation.' }
-    $unrelated = [ordered]@{ protected = [bool]$Acl.AreAccessRulesProtected; entries = @($other) }
+    if ($ours -gt 1 -or $ours + $other.Count -ne $underlying.DiscretionaryAcl.Count) {
+        throw 'Duplicate or unsupported ACEs require manual reconciliation.'
+    }
+    $entries = if ($directory) { @(Canonical-DirectoryRuns $other) } else { @($other) }
+    $unrelated = [ordered]@{ protected = [bool]$Acl.AreAccessRulesProtected
+        flags = [int]$underlying.ControlFlags; entries = @($entries) }
+    $state = State $Identity ($ours -eq 1) ($Acl.GetSecurityDescriptorSddlForm($core)) $unrelated
+    if ($directory) { $state.revision = Hash-Value ($Identity + '|' + $state.unrelated + '|' + [string]$state.value) }
     @{
-        state = State $Identity ($ours -eq 1) ($Acl.GetSecurityDescriptorSddlForm($core)) $unrelated
+        state = $state
         acl = $Acl; handle = $Handle; rule = $Rule
     }
 }

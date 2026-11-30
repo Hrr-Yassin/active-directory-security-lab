@@ -35,6 +35,20 @@ def checksum(path: Path) -> str:
         return file_digest(source, "sha256").hexdigest()
 
 
+def record_status(root: Path, name: str, status: str) -> None:
+    from tempfile import NamedTemporaryFile
+
+    with NamedTemporaryFile(mode="w", dir=root, prefix=".recovery-", delete=False, encoding="utf-8") as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump({"status": status, "at": utcnow().isoformat()}, stream)
+            stream.flush()
+            temporary.replace(root / f"last-{name}.json")
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+
 def inventory(connection) -> tuple[dict[str, int], dict[str, str]]:
     if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or connection.execute("PRAGMA foreign_key_check").fetchmany(1):
         raise ValueError("Workspace database integrity verification failed")
@@ -61,6 +75,9 @@ def backup(root: Path, destination: Path) -> dict:
             pass
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as source, closing(sqlite3.connect(copy)) as out:
             source.backup(out)
+            if out.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oidc_flow'").fetchone():
+                out.execute("DELETE FROM oidc_flow")
+                out.commit()
             counts, documents = inventory(out)
             version = out.execute("PRAGMA user_version").fetchone()[0]
         artifacts = {DATABASE: checksum(copy)} | documents
@@ -85,6 +102,7 @@ def backup(root: Path, destination: Path) -> dict:
             if destination_created:
                 destination.unlink()
             raise
+    record_status(root, "backup", "COMPLETED")
     return manifest
 
 
@@ -128,6 +146,7 @@ def restore(archive_path: Path, destination: Path) -> dict:
             for task in queued:
                 store.cancel(connection, Binding(task["organization"], task["project"]), task["id"], "recovery")
         store.recover()
+        record_status(destination, "restore", "VERIFIED")
         return {"database_verified": True, "records": counts, "documents": len(documents),
                 "sessions_invalidated": expired, "queued_mutations_cancelled": len(queued)}
     except BaseException:
