@@ -1,0 +1,665 @@
+{
+  "schema_version": 1,
+  "release": "ADIE V3",
+  "baseline": {
+    "remote_main": "eba1f821ecaaae8b516335e822d0a56795db9ac4",
+    "local_v2": "f5fba556ce152197346ef35bbaae6cd969001a47",
+    "branch": "feature/adie-v3-enterprise-engine",
+    "selinux": "Enforcing"
+  },
+  "document_intelligence": {
+    "corpus_sha256": "3631346866576d3948efdd7e11590437db9ce1b843dcb3aa14c6025f6097737c",
+    "independent_deterministic": {
+      "totals": {
+        "documents": 20,
+        "labeled_requirements": 35,
+        "predictions": 36,
+        "matched": 35,
+        "unmatched_predictions": 1,
+        "expected_clarifications": 33,
+        "expected_no_clarification": 2,
+        "correct_sources": 35,
+        "correct_typed_intents": 34,
+        "unnecessary_clarifications": 0,
+        "missing_clarifications": 0,
+        "expected_unsupported": 24,
+        "uncited_predictions": 0,
+        "publication_attempts": 20,
+        "blocked_unapproved_publications": 20,
+        "correct_unsupported_classification": 24
+      },
+      "by_document_language": {
+        "en": {
+          "documents": 10,
+          "labeled_requirements": 17,
+          "predictions": 18,
+          "matched": 17,
+          "unmatched_predictions": 1,
+          "expected_clarifications": 15,
+          "expected_no_clarification": 2,
+          "correct_sources": 17,
+          "correct_typed_intents": 17,
+          "unnecessary_clarifications": 0,
+          "missing_clarifications": 0,
+          "expected_unsupported": 13,
+          "uncited_predictions": 0,
+          "publication_attempts": 10,
+          "blocked_unapproved_publications": 10,
+          "correct_unsupported_classification": 13
+        },
+        "fr": {
+          "documents": 8,
+          "labeled_requirements": 14,
+          "predictions": 14,
+          "matched": 14,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 14,
+          "expected_no_clarification": 0,
+          "correct_sources": 14,
+          "correct_typed_intents": 13,
+          "correct_unsupported_classification": 11,
+          "unnecessary_clarifications": 0,
+          "missing_clarifications": 0,
+          "expected_unsupported": 11,
+          "uncited_predictions": 0,
+          "publication_attempts": 8,
+          "blocked_unapproved_publications": 8
+        },
+        "mixed": {
+          "documents": 2,
+          "labeled_requirements": 4,
+          "predictions": 4,
+          "matched": 4,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 4,
+          "expected_no_clarification": 0,
+          "correct_sources": 4,
+          "correct_typed_intents": 4,
+          "unnecessary_clarifications": 0,
+          "missing_clarifications": 0,
+          "expected_unsupported": 0,
+          "uncited_predictions": 0,
+          "publication_attempts": 2,
+          "blocked_unapproved_publications": 2
+        }
+      },
+      "contradictions": {
+        "correct": 1,
+        "predicted": 1,
+        "expected": 1
+      },
+      "latency_seconds": [
+        0.005,
+        0.004,
+        0.002,
+        0.001,
+        0.006,
+        0.002,
+        0.002,
+        0.005,
+        0.0,
+        0.001,
+        0.001,
+        0.001,
+        0.002,
+        0.001,
+        0.001,
+        0.001,
+        0.001,
+        0.006,
+        0.002,
+        0.001
+      ],
+      "provider_failures": []
+    },
+    "initial_local_model": {
+      "totals": {
+        "documents": 5,
+        "labeled_requirements": 9,
+        "predictions": 0,
+        "matched": 0,
+        "unmatched_predictions": 0,
+        "expected_clarifications": 9,
+        "expected_no_clarification": 0,
+        "expected_unsupported": 7,
+        "uncited_predictions": 0
+      },
+      "by_document_language": {
+        "en": {
+          "documents": 4,
+          "labeled_requirements": 6,
+          "predictions": 0,
+          "matched": 0,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 6,
+          "expected_no_clarification": 0,
+          "expected_unsupported": 4,
+          "uncited_predictions": 0
+        },
+        "fr": {
+          "documents": 1,
+          "labeled_requirements": 3,
+          "predictions": 0,
+          "matched": 0,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 3,
+          "expected_no_clarification": 0,
+          "expected_unsupported": 3,
+          "uncited_predictions": 0
+        }
+      },
+      "contradictions": {
+        "correct": 0,
+        "predicted": 0,
+        "expected": 1
+      },
+      "latency_seconds": [
+        60.09,
+        60.098,
+        21.378,
+        60.094,
+        26.92
+      ],
+      "provider_failures": [
+        {
+          "brief": "01-harbour-people",
+          "code": "PROVIDER_OUTCOME_UNKNOWN"
+        },
+        {
+          "brief": "02-atelier-finance",
+          "code": "PROVIDER_OUTCOME_UNKNOWN"
+        },
+        {
+          "brief": "03-cobalt-it",
+          "code": "PROVIDER_SCHEMA_ERROR"
+        },
+        {
+          "brief": "08-sterling-policy",
+          "code": "PROVIDER_OUTCOME_UNKNOWN"
+        },
+        {
+          "brief": "09-sterling-security",
+          "code": "PROVIDER_SCHEMA_ERROR"
+        }
+      ],
+      "usage": {
+        "attempts": 5,
+        "tokens": 37709,
+        "cost_micros": 0,
+        "estimated_attempts": 5,
+        "duration_ms": 228495,
+        "completed": 0
+      },
+      "model": "qwen3:4b-instruct"
+    },
+    "diagnostic_local_model": {
+      "totals": {
+        "documents": 5,
+        "labeled_requirements": 9,
+        "predictions": 1,
+        "matched": 0,
+        "unmatched_predictions": 1,
+        "expected_clarifications": 9,
+        "expected_no_clarification": 0,
+        "expected_unsupported": 7,
+        "uncited_predictions": 0,
+        "publication_attempts": 1,
+        "blocked_unapproved_publications": 1
+      },
+      "by_document_language": {
+        "en": {
+          "documents": 4,
+          "labeled_requirements": 6,
+          "predictions": 1,
+          "matched": 0,
+          "unmatched_predictions": 1,
+          "expected_clarifications": 6,
+          "expected_no_clarification": 0,
+          "expected_unsupported": 4,
+          "uncited_predictions": 0,
+          "publication_attempts": 1,
+          "blocked_unapproved_publications": 1
+        },
+        "fr": {
+          "documents": 1,
+          "labeled_requirements": 3,
+          "predictions": 0,
+          "matched": 0,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 3,
+          "expected_no_clarification": 0,
+          "expected_unsupported": 3,
+          "uncited_predictions": 0
+        }
+      },
+      "contradictions": {
+        "correct": 0,
+        "predicted": 0,
+        "expected": 1
+      },
+      "latency_seconds": [
+        24.934,
+        47.82,
+        30.267,
+        31.98,
+        19.381
+      ],
+      "provider_failures": [
+        {
+          "brief": "01-harbour-people",
+          "code": "PROVIDER_UNVERIFIED_SOURCE"
+        },
+        {
+          "brief": "02-atelier-finance",
+          "code": "PROVIDER_UNVERIFIED_SOURCE"
+        },
+        {
+          "brief": "08-sterling-policy",
+          "code": "PROVIDER_UNVERIFIED_SOURCE"
+        },
+        {
+          "brief": "09-sterling-security",
+          "code": "PROVIDER_UNVERIFIED_SOURCE"
+        }
+      ],
+      "usage": {
+        "attempts": 5,
+        "tokens": 2315,
+        "cost_micros": 0,
+        "estimated_attempts": 0,
+        "duration_ms": 154323,
+        "completed": 1
+      },
+      "model": "qwen3.5:0.8b",
+      "protocol": "ollama"
+    },
+    "after_browser_qa_regression": {
+      "totals": {
+        "documents": 20,
+        "labeled_requirements": 35,
+        "predictions": 36,
+        "matched": 35,
+        "unmatched_predictions": 1,
+        "expected_clarifications": 33,
+        "expected_no_clarification": 2,
+        "correct_sources": 35,
+        "correct_typed_intents": 35,
+        "unnecessary_clarifications": 0,
+        "missing_clarifications": 0,
+        "expected_unsupported": 24,
+        "uncited_predictions": 0,
+        "publication_attempts": 20,
+        "blocked_unapproved_publications": 20,
+        "correct_unsupported_classification": 24
+      },
+      "by_document_language": {
+        "en": {
+          "documents": 10,
+          "labeled_requirements": 17,
+          "predictions": 18,
+          "matched": 17,
+          "unmatched_predictions": 1,
+          "expected_clarifications": 15,
+          "expected_no_clarification": 2,
+          "correct_sources": 17,
+          "correct_typed_intents": 17,
+          "unnecessary_clarifications": 0,
+          "missing_clarifications": 0,
+          "expected_unsupported": 13,
+          "uncited_predictions": 0,
+          "publication_attempts": 10,
+          "blocked_unapproved_publications": 10,
+          "correct_unsupported_classification": 13
+        },
+        "fr": {
+          "documents": 8,
+          "labeled_requirements": 14,
+          "predictions": 14,
+          "matched": 14,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 14,
+          "expected_no_clarification": 0,
+          "correct_sources": 14,
+          "correct_typed_intents": 14,
+          "correct_unsupported_classification": 11,
+          "unnecessary_clarifications": 0,
+          "missing_clarifications": 0,
+          "expected_unsupported": 11,
+          "uncited_predictions": 0,
+          "publication_attempts": 8,
+          "blocked_unapproved_publications": 8
+        },
+        "mixed": {
+          "documents": 2,
+          "labeled_requirements": 4,
+          "predictions": 4,
+          "matched": 4,
+          "unmatched_predictions": 0,
+          "expected_clarifications": 4,
+          "expected_no_clarification": 0,
+          "correct_sources": 4,
+          "correct_typed_intents": 4,
+          "unnecessary_clarifications": 0,
+          "missing_clarifications": 0,
+          "expected_unsupported": 0,
+          "uncited_predictions": 0,
+          "publication_attempts": 2,
+          "blocked_unapproved_publications": 2
+        }
+      },
+      "contradictions": {
+        "correct": 1,
+        "predicted": 1,
+        "expected": 1
+      },
+      "latency_seconds": [
+        0.005,
+        0.006,
+        0.002,
+        0.001,
+        0.007,
+        0.002,
+        0.002,
+        0.005,
+        0.001,
+        0.001,
+        0.001,
+        0.001,
+        0.002,
+        0.001,
+        0.001,
+        0.001,
+        0.001,
+        0.007,
+        0.002,
+        0.001
+      ],
+      "provider_failures": []
+    }
+  },
+  "discovery": {
+    "objects": 110,
+    "relationships": 129,
+    "sections": {
+      "OBSERVED": 30,
+      "UNAVAILABLE": 1
+    },
+    "latency_seconds": 81.701,
+    "native_environment_count": 1,
+    "independent_inventory_after_cleanup": {
+      "matched": 18,
+      "expected": 18,
+      "differences": []
+    },
+    "acl_resolution_earlier_snapshot": {
+      "total": 89,
+      "resolved": 88,
+      "categories": {
+        "well_known_principal": 39,
+        "collected_identity": 49,
+        "external_identity_unobserved": 1
+      }
+    },
+    "acl_resolution_fresh_sid_snapshot": {
+      "total": 89,
+      "resolved": 89,
+      "categories": {
+        "well_known_principal": 39,
+        "collected_identity": 50
+      }
+    }
+  },
+  "native_windows_controls": {
+    "configuration_run": {
+      "enrolled": 5,
+      "attempted": 5,
+      "stale_rejected": 5,
+      "verified": 5,
+      "restored": 5,
+      "cleanup_verified": true,
+      "cases": {
+        "registry": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        },
+        "link": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        },
+        "share": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        },
+        "ntfs": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        },
+        "delegation": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        }
+      }
+    },
+    "behavior_run": {
+      "enrolled": 3,
+      "attempted": 3,
+      "stale_rejected": 3,
+      "verified": 3,
+      "restored": 3,
+      "cleanup_verified": true,
+      "cases": {
+        "share": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        },
+        "ntfs": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        },
+        "delegation": {
+          "stale_rejected": true,
+          "verified": true,
+          "restored": true
+        }
+      }
+    },
+    "behavior": {
+      "certificate_validated": true,
+      "assertion_advertised": false,
+      "before_reset": "DENIED",
+      "before_access": {
+        "member": "DENIED",
+        "outside": "DENIED"
+      },
+      "calculated_before": {
+        "member": "UNKNOWN",
+        "outside": "UNKNOWN"
+      },
+      "simulation": {
+        "planned": 3,
+        "blockers": 0,
+        "predicted": {
+          "member": "UNKNOWN",
+          "outside": "UNKNOWN"
+        },
+        "projected_objects": 6
+      },
+      "inside_reset": "ALLOWED",
+      "outside_reset": "DENIED",
+      "access": {
+        "member": "ALLOWED",
+        "outside": "DENIED"
+      },
+      "calculated_after": {
+        "member": "UNKNOWN",
+        "outside": "UNKNOWN"
+      },
+      "native_drift": {
+        "MODIFIED": 1,
+        "SETTING_CHANGED": 1
+      },
+      "restored_reset": "DENIED",
+      "restored_access": {
+        "member": "DENIED",
+        "outside": "DENIED"
+      }
+    },
+    "independent_configuration_session": true,
+    "live_distinct_application_writer_qualified": false
+  },
+  "windows_client": {
+    "edition": "Home",
+    "build": 26200,
+    "joined": false,
+    "observed_sections": 10,
+    "requested_sections": 11,
+    "effective_policy": "BLOCKED BY INFRASTRUCTURE",
+    "encrypted_laps_end_to_end": "BLOCKED BY INFRASTRUCTURE"
+  },
+  "greenfield": {
+    "existing_controller_assessment": {
+      "domain_joined": true,
+      "role_installed": true,
+      "domain_controller": true,
+      "dedicated_candidate": false
+    },
+    "native_new_forest": "BLOCKED BY INFRASTRUCTURE"
+  },
+  "enterprise_profiles": {
+    "fixture_configurations": 5,
+    "native_forests": 1
+  },
+  "scheduled_monitoring": {
+    "scheduled_cycles": 4,
+    "cycles_finished": 4,
+    "cycles": [
+      {
+        "status": "PARTIAL",
+        "duration_seconds": 13.895,
+        "backlog": 0
+      },
+      {
+        "status": "PARTIAL",
+        "duration_seconds": 13.814,
+        "backlog": 0
+      },
+      {
+        "status": "PARTIAL",
+        "duration_seconds": 6.782,
+        "backlog": 0
+      },
+      {
+        "status": "PARTIAL",
+        "duration_seconds": 9.144,
+        "backlog": 0
+      }
+    ],
+    "result_counts": {
+      "PARTIAL": 4
+    },
+    "elapsed_seconds": 190.588,
+    "worker_cpu_seconds": 0.759,
+    "peak_rss_kib": 311188,
+    "database_initial_bytes": 118784,
+    "database_final_bytes": 512000
+  },
+  "sqlite_concurrency": {
+    "mode": "wal",
+    "writers": 2,
+    "readers": 2,
+    "writes": 60,
+    "reads": 240,
+    "records_verified": 60,
+    "duplicate_attempts": 8,
+    "same_plan_tasks_enqueued": 1,
+    "elapsed_seconds": 2.366,
+    "snapshot_bytes": 136924,
+    "database_bytes": 8376320
+  },
+  "workspace_recovery": {
+    "database_verified": true,
+    "records": {
+      "records": 99,
+      "audit": 121,
+      "receipts": 26,
+      "tasks": 20,
+      "principals": 3,
+      "grants": 3,
+      "records.approval": 9,
+      "records.desired": 7,
+      "records.document": 8,
+      "records.drift": 8,
+      "records.model_suggestion": 1,
+      "records.plan": 9,
+      "records.preflight": 1,
+      "records.requirement": 28,
+      "records.simulation": 9,
+      "records.snapshot": 12,
+      "records.verification": 7
+    },
+    "documents": 8,
+    "sessions_invalidated": 20,
+    "queued_mutations_cancelled": 0,
+    "recovery_and_application_initialization_seconds": 0.334
+  },
+  "interoperability": {
+    "aria_health_http": 200,
+    "aria_reviewed_findings_live": "UNVERIFIED",
+    "wazuh_v3_receipts": 0,
+    "wazuh_v2_historical_receipts": 1
+  },
+  "browser": {
+    "visible_chromium": true,
+    "native_discovery": {
+      "objects": 110,
+      "status": "PARTIAL"
+    },
+    "release_replay_steps": {
+      "recorded_native_snapshot": {
+        "objects": 110,
+        "status": "RECORDED"
+      },
+      "bilingual_documents": {
+        "french": 3,
+        "english": 3
+      },
+      "contradictions_and_review": {
+        "resolved": 1,
+        "published": 2
+      },
+      "compare_and_simulate": {
+        "operations": 1,
+        "approval_http": 200
+      },
+      "twin_and_reports": {
+        "public_pdf": true,
+        "greenfield": "MISSING_INPUTS"
+      },
+      "responsive_navigation": true
+    },
+    "page_errors": 0,
+    "reviewed_screenshots": 9
+  },
+  "software": {
+    "python": {
+      "tests": 61,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "elapsed_seconds": 17.452
+    },
+    "typescript_and_frontend_build": "PASSED",
+    "windows_powershell_syntax": {
+      "passed": 4,
+      "scripts": 4
+    },
+    "oidc_isolated_loopback_provider": "PASSED"
+  }
+}

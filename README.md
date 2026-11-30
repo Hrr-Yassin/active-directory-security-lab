@@ -1,25 +1,25 @@
-# Active Directory Intelligence Engine
+# Active Directory Intelligence Engine · V3
 
-**ADIE discovers Active Directory, translates approved business requirements into versioned configuration, and verifies scoped changes against Windows.**
+**ADIE turns French and English enterprise requirements into source-linked Active Directory designs, scoped Windows changes, and verifiable evidence.**
 
 [![ADIE validation](https://github.com/Hrr-Yassin/active-directory-security-lab/actions/workflows/adie-validation.yml/badge.svg?branch=main)](https://github.com/Hrr-Yassin/active-directory-security-lab/actions/workflows/adie-validation.yml)
 
-[Quick start](#quick-start) · [Verified results](#verified-results) · [Compatibility](#compatibility) · [Screenshot gallery](docs/evidence/README.md)
+[Quick start](#quick-start) · [Measured results](#measured-results) · [Compatibility](#compatibility) · [Screenshot gallery](docs/evidence/README.md)
 
-[![ADIE enterprise overview with native domain controller health, evidence coverage, compliance posture and recorded activity](docs/evidence/screenshots/adie-overview.png)](docs/evidence/screenshots/adie-overview.png)
+[![ADIE V3 enterprise overview from the existing Windows Server 2022 directory](docs/evidence/screenshots/adie-v3-native-overview.png)](docs/evidence/screenshots/adie-v3-native-overview.png)
 
 ## How it works
 
 1. **Discover.** Collect read-only directory and Windows observations through an approved infrastructure profile. Explore topology, policy links, access rules, nested membership and source evidence.
-2. **Design.** Import business documents, trace extracted requirements back to their source and resolve conflicts. Publish reviewed requirements as a typed YAML or JSON desired state.
-3. **Compare and simulate.** Compare the directory with approved intent and a separate baseline. Review changes, affected identities, dependencies and evidence gaps before requesting approval.
-4. **Deploy and verify.** A separate approver authorizes an exact plan. A scoped LDAP worker checks live preconditions, records receipts and verifies results through an independent Windows query. Reversible operations have a separately authorized rollback.
+2. **Design.** Import French and English prose or access matrices. Inspect the original source, review typed proposals and record decisions across document versions. Publish approved YAML or JSON.
+3. **Compare and simulate.** Review configuration differences and their dependencies. Inspect nested groups and calculate candidate access from SMB and NTFS evidence.
+4. **Deploy and verify.** A separate approver authorizes the exact plan. The worker checks live identities and revisions. Enrolled controls cover pilot GPO values and links, SMB and NTFS permissions, and scoped reset-password delegation. Rollback requires its own authorization.
 5. **Monitor.** Schedule discovery, investigate drift, review joiner and leaver proposals, ask evidence-backed questions and generate audience-specific reports.
 
 | Directory evidence | Design and deployment |
 | --- | --- |
-| [![Interactive identity graph](docs/evidence/screenshots/adie-digital-twin.png)](docs/evidence/screenshots/adie-digital-twin.png) **Identity digital twin** with topology and policy links | [![Document requirements with cited source lines](docs/evidence/screenshots/adie-extracted-requirements.png)](docs/evidence/screenshots/adie-extracted-requirements.png) **Document intelligence** with owner, source and review status |
-| [![ADIE dark theme with the restored lab baseline](docs/evidence/screenshots/adie-overview-dark.png)](docs/evidence/screenshots/adie-overview-dark.png) **Dark theme** on the restored native baseline | [![Seven independently verified operations in ADIE](docs/evidence/screenshots/adie-execution-verification.png)](docs/evidence/screenshots/adie-execution-verification.png) **Native deployment** with an independent verification column |
+| [![French source-linked requirements](docs/evidence/screenshots/adie-v3-french-requirements.png)](docs/evidence/screenshots/adie-v3-french-requirements.png) **French document intelligence** | [![Conflicting source requirements](docs/evidence/screenshots/adie-v3-cross-document-review.png)](docs/evidence/screenshots/adie-v3-cross-document-review.png) **Cross-document review** |
+| [![Observed directory compared with approved intent](docs/evidence/screenshots/adie-v3-configuration-comparison.png)](docs/evidence/screenshots/adie-v3-configuration-comparison.png) **Configuration comparison** | [![Greenfield prerequisites and deployment stages](docs/evidence/screenshots/adie-v3-greenfield.png)](docs/evidence/screenshots/adie-v3-greenfield.png) **Greenfield designer** |
 
 ## Architecture
 
@@ -35,8 +35,11 @@ flowchart LR
     Desired --> Compare
     Compare --> Plan[Deterministic plan]
     Plan --> Approve[Independent digest-bound approval]
-    Approve --> Worker[Scoped LDAPS execution]
-    Worker --> Windows
+    Approve --> Worker[Durable execution worker]
+    Worker --> LDAP[Scoped LDAPS]
+    Worker --> Controls[Enrolled Windows GPO and ACL controls]
+    Controls --> Windows
+    LDAP --> Windows
     Windows --> Verify[Independent native verification]
     Verify --> History[Receipts and rollback history]
     Actual --> Monitor[Compliance and drift]
@@ -44,20 +47,19 @@ flowchart LR
     Monitor --> Outputs[Console, reports and optional integrations]
 ```
 
-The FastAPI control plane and React/TypeScript console use a single durable worker and SQLite. Discovery, planning, execution and verification work offline from any model provider. [Architecture](docs/adie/architecture.md) · [Security](SECURITY.md) · [Integration contracts](docs/adie/integrations.md)
+The FastAPI control plane and React console use a single durable SQLite worker. Model inference is optional. Organization and project grants govern uploads, review and execution. Optional OIDC maps verified subjects to existing workspace grants. [Architecture](docs/adie/architecture.md) · [Security](SECURITY.md) · [Integration contracts](docs/adie/integrations.md)
 
-## Verified results
+## Measured results
 
 | Campaign | Measured outcome |
 | --- | --- |
-| Existing Windows Server 2022 | 110 objects and 129 relationships in the restored lab. 30/31 sections observed. Independent Windows results matched **18/18** selected facts. |
-| Document to configuration | A fictional enterprise brief produced **13/13** annotated requirements with source references. Both conflicting statements were flagged. Eleven reviewed requirements were published. |
-| Compare and deploy | Seven expected scoped gaps were found. After apply, **7/7** supported requirements matched and four design-only requirements remained explicitly unsupported. |
-| Verification and rollback | **7/7** applied operations and **7/7** reversals independently verified. A separate partial-failure case reversed its one completed operation. Post-cleanup measurements matched **18/18** baseline facts. |
-| Monitoring and integrations | An out-of-band change was detected and restored. The catalog has 60 controls. Wazuh archived **1/1** sanitized rollback event through its existing collector. |
-| Windows 11 and browser | Windows 11 Home had **10/11** sections observed and was confirmed unjoined. Visible Chromium exercised the workflow against the real API and native records. |
+| Bilingual extraction | Across **20** frozen fictional briefs, deterministic extraction achieved **35/36** precision, **35/35** recall, **35/35** source accuracy and **34/35** typed intent correctness. The local model runs fell short of the benchmark target. |
+| Windows configuration | **5/5** configured controls were independently read back and restored on Server 2022. Separate SMB and LDAPS checks confirmed permitted and denied behavior for fictional identities. |
+| Directory intelligence | **110** objects, **129** observed relationships, **30/31** observed sections and **18/18** independent post-cleanup inventory matches. Native SID collection resolved **89/89** ACL entries in the measured scope. |
+| Operations and recovery | **4/4** scheduled collections finished with partial coverage and zero backlog over **190.6 seconds**. An isolated workspace restore recovered **99/99** application records and **8/8** uploads. |
+| Browser | Visible Chromium exercised native discovery, bilingual review, comparison, digest-bound approval, the Digital Twin and public PDF generation through a read-only profile. |
 
-Follow the demonstrated workflow from the [fictional brief](tests/fixtures/enterprise-requirements.md) to the [approved architecture](docs/evidence/screenshots/adie-architecture-and-code.png), [plan](docs/evidence/screenshots/adie-plan-review.png), [independent verification](docs/evidence/screenshots/adie-execution-verification.png) and [public report](docs/evidence/adie-public-report.pdf). Full campaign results, denominators, limitations and readiness assessment are in the [acceptance report](docs/adie/acceptance.md).
+Full results and readiness gates are in the [V3 engineering report](docs/adie/v3-acceptance.md). The earlier V2 LDAP campaign independently verified and reversed **7/7** operations. [V2 acceptance evidence](docs/adie/acceptance.md)
 
 ## Quick start
 
@@ -77,10 +79,10 @@ Set the actual endpoint, domain and credential reference in the private profile.
 
 | Environment or capability | Status |
 | --- | --- |
-| Existing Windows Server 2022 single-domain AD DS on isolated Fedora KVM/libvirt | VERIFIED for the recorded lab scope |
-| Windows 11 Home | PARTIALLY VERIFIED through a native local probe. AD domain join requires a supported edition. |
-| Other approved Windows Server deployments on physical hosts, Hyper-V, VMware, Proxmox or in the cloud | IMPLEMENTED BUT UNVERIFIED through the generic Windows and LDAP connector interfaces |
-| Additional forests and sites, Windows 11 Pro effective policy, and business access across managed clients | IMPLEMENTED BUT UNVERIFIED for limited collection paths, with no native acceptance in these environments |
-| Entra ID and hybrid identity connectors, automatic forest provisioning, and ADIE-driven GPO or ACL writes | NOT SUPPORTED |
+| Existing Windows Server 2022 AD DS on KVM/libvirt | **NATIVELY VERIFIED** for measured discovery and isolated configured controls |
+| Windows 11 Home | **PARTIALLY VERIFIED** through the endpoint capture. Managed policy and LAPS are **BLOCKED BY INFRASTRUCTURE**. |
+| Physical hosts, Hyper-V, VMware, Proxmox, Azure VMs and EC2 | **IMPLEMENTED BUT UNVERIFIED** for the shared Windows and LDAP interfaces. Five fictional models exercise portability. |
+| Dedicated greenfield forest | **BLOCKED BY INFRASTRUCTURE** for native forest creation. The designer and gated Windows workflow are available for review. |
+| Entra ID and hybrid identity | **NOT SUPPORTED** as directory connectors |
 
-The native write envelope covers pilot OUs, global security groups, disabled test identities, descriptions, direct membership and account deactivation. GPO, delegation, authentication and resource settings can be observed or included as design requirements and read-only gates. Effective application access needs separate native verification. See the [native validation runbook](docs/adie/native-validation.md) and [historical lab evidence](evidence/README.md).
+Domain-wide security controls and native service-identity changes require dedicated scope and validation. [V3 compatibility and limitations](docs/adie/v3-acceptance.md#compatibility)

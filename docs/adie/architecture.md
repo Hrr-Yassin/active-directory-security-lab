@@ -20,6 +20,8 @@ flowchart LR
     Sim --> Approve[Independent approval of plan digest]
     Approve --> Worker[Durable execution worker]
     Worker --> LDAP[Scoped certificate-validated LDAPS]
+    Worker --> Controls[Enrolled Windows controls]
+    Controls --> DC
     LDAP --> DC
     DC --> Verify[Independent Windows DirectorySearcher]
     Verify --> Receipt[Receipts and rollback evidence]
@@ -36,16 +38,16 @@ flowchart LR
 | Stage | Input and outcome |
 | --- | --- |
 | Discovery | An allowlisted Windows endpoint and credential reference. Forest, domain, topology, directory objects, GPO metadata, configured permissions and effective Windows settings become observations with a source, collection time, method and visibility. |
-| Document intelligence | A resource-limited parser extracts text from supported files. Requirements retain a document version, position, excerpt, owner, review state and clarifications. Optional model suggestions become draft requirements after human adoption. |
+| Document intelligence | A bounded parser extracts French and English prose, tables and optional directives. Requirements retain exact source spans and a typed interpretation. Project relationships link versions, dependencies, conflicting claims and approved decisions. |
 | Digital twin | AS-IS observations, TO-BE requirements and independently evaluated baselines each have their own records. Directory objects use AD GUIDs and SIDs where available. Relationships distinguish direct observations from calculated membership. |
-| Planning | Deterministic rules compile OU, group, disabled-user, description, membership and account-disable operations. Typed assertions compare measured policy and may act as live deployment gates. Broader design categories carry reviewed architecture requirements. |
+| Planning | Deterministic rules compile scoped LDAP steps and enrolled Windows operations. Typed assertions can act as live deployment gates. The Digital Twin projects membership and ACL changes and records unknown resource access. |
 | Execution | The plan digest covers the target, operations, profile and configuration version. A separate approver authorizes apply or rollback with an expiry. The worker checks object GUIDs and state at the write boundary and records per-operation receipts. |
 | Verification | A separate native Windows query checks identity, relevant attributes, direct membership or absence. Rollback uses captured values, GUIDs and revision checks. Interrupted or uncertain tasks require reconciliation. |
 | Monitoring | Scheduled or manual discovery compares snapshots, records setting and relationship drift and evaluates a baseline with explicit evidence gaps. Reports offer project-scoped technical details and a public summary. |
 
 ## Supported write scope
 
-The write identity uses LDAPS with the trusted CA and approved hostname. It has a separate credential reference from discovery and access limited to the configured OU. ADIE can create global security groups and disabled users, change descriptions and scoped direct memberships, and disable supported accounts. It checks protected identities at execution and waits for an explicit rollback approval. Generation and simulation run without a model provider.
+The LDAP write identity uses the trusted CA, approved hostname and independently observed OU. Separate Windows enrollment pins a GPO GUID and pilot OU, an SMB share and canonical local path, or an OU and a scoped trustee. The Windows worker can change a supported pilot DWORD or link, one SMB or NTFS allow entry, or a descendant-user reset-password ACE. The reader inspects the resulting configured state in a fresh session. Generation and simulation work without a model provider.
 
 Review and pilot business access on the resource side. A directory membership path gives candidate access. Effective access also depends on SID history, the live token, nested groups, ACL order, share permissions and the application.
 

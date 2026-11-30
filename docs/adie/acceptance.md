@@ -1,5 +1,7 @@
 # ADIE engineering acceptance
 
+This report preserves the V2 acceptance campaign. [ADIE V3 engineering acceptance](v3-acceptance.md)
+
 The starting repository was a single-domain Active Directory Security Lab with provisioning and hardening scripts, original Windows console evidence, and a paired 16-control assessment. It used fictional departments and demonstrated 8/8 controls passing among the eight measured in both phases. The new product retains those records and uses the existing domain as an independent validation environment. [Original assessment](../../evidence/assessment.md)
 
 ADIE adds a project-scoped FastAPI control plane, a React/TypeScript console, versioned evidence and requirements, a deterministic compiler, a durable worker, and separate Windows connectors for discovery, LDAPS execution, and independent verification. The tested profile used the existing lab's Windows Server 2022 and Windows 11 guests. Profile settings supply endpoint identity, trust, credentials, query scope and the approved managed OU. SQLite was selected for a single-workstation deployment. [Architecture](architecture.md)
