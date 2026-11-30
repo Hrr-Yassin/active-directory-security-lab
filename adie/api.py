@@ -20,17 +20,21 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .access import calculate
 from .analysis import answer, lifecycle
 from .auth import Actor, CAPABILITIES
-from .compliance import Control, evaluate
+from .compliance import Control, ControlException, ExceptionRequest, built_in_controls, control_digest, evaluate
 from .discovery import RawEndpoint, append_endpoint
 from .documents import (
-    Document, MAX_UPLOAD, Requirement, Review, SECRET_PATTERN, build_items, extract, review_requirement, validate_upload,
+    Document, InterpretationProposal, MAX_UPLOAD, Requirement, Review, SECRET_PATTERN, build_items, dependencies,
+    extract, review_requirement, validate_upload,
 )
 from .execution import approval_error
+from .greenfield import GreenfieldDesign, design_plan
 from .inference import InferenceError, propose, provider_for
 from .integrations import Exchange, ExchangeItem, ExternalExchange, sanitized_events
-from .models import Approval, Contract, Description, DesiredState, Key, Plan, Snapshot, utcnow
+from .knowledge import LinkReview, enforce_publication, make_link, project_knowledge
+from .models import Approval, BusinessIntent, Contract, Description, DesiredState, Key, Plan, Snapshot, SourceSpan, utcnow
 from .planning import compare, compare_desired_states, compare_snapshots, compile_plan, digest, simulate
 from .reports import render, report_data
 from .service import configuration_digest, current_desired, latest_native, record_snapshot, run_task, schedule, workspace
@@ -75,6 +79,7 @@ class Question(Contract):
 class Catalog(Contract):
     name: Key
     controls: list[Control] = Field(min_length=1, max_length=100)
+    version: int = Field(default=1, ge=1)
 
 
 class ExcerptApproval(Contract):
@@ -266,7 +271,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             core = workspace(store, conn, current.binding, chosen, known_snapshot)
         return core | {"active_profile": chosen.id if chosen else None,
                        "profiles": [{"id": p.id, "label": p.label, "domain": p.expected_domain,
-                                     "scope": p.scope_dn, "execution": bool(p.execution),
+                                     "scope": p.scope_dn, "execution": bool(p.execution or p.windows_execution),
                                      "poll_seconds": p.interval_seconds} for p in profiles.values()]}
 
     @app.post(prefix + "/profiles/{profile}/discover", status_code=202)
@@ -292,7 +297,8 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db() as conn:
             snapshot = snapshot_for(conn, current, snapshot_id)
             selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", catalog)) if catalog else None
-        return evaluate(snapshot, selected.controls if selected else None)
+            exceptions = control_exceptions(conn, current, snapshot.profile)
+        return evaluate(snapshot, selected.controls if selected else None, exceptions=exceptions)
 
     @app.get(prefix + "/snapshots/{snapshot_id}/graph-context")
     def get_graph_context(snapshot_id: str, current: Actor = Depends(require("read"))):
@@ -302,33 +308,72 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             desired = current_desired(store, conn, current.binding, profile.id)
         return graph_context(snapshot, desired, profile.scope_dn)
 
+    @app.get(prefix + "/snapshots/{snapshot_id}/access")
+    def evaluate_access(snapshot_id: str, principal_id: str, resource_id: str, operation: Literal["list", "create"] = "list",
+                        current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            snapshot = snapshot_for(conn, current, snapshot_id)
+        return calculate(snapshot, principal_id, resource_id, operation)
+
+    def control_exceptions(conn, current: Actor, profile: str):
+        return [ControlException.model_validate(item) for item in
+                store.list(conn, current.binding, "control_exception", tag=profile, limit=-1)]
+
     @app.get(prefix + "/profiles/{profile}/compliance-history")
     def compliance_history(profile: str, catalog: str | None = None, current: Actor = Depends(require("read"))):
         chosen = profile_for(current, profile)
         with store.db() as conn:
             known = store.list(conn, current.binding, "snapshot", tag=chosen.id, limit=12)
             selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", catalog)) if catalog else None
+            exceptions = control_exceptions(conn, current, chosen.id)
         snapshots = [Snapshot.model_validate(value) for value in reversed(known) if value["mode"] == "native"]
         return [{
             "id": snapshot.id, "version": snapshot.version, "collected_at": snapshot.collected_at,
             "counts": Counter(item.status for item in evaluate(
-                snapshot, selected.controls if selected else None, as_of=snapshot.collected_at,
+                snapshot, selected.controls if selected else None, as_of=snapshot.collected_at, exceptions=exceptions,
             )),
         } for snapshot in snapshots]
 
     @app.get(prefix + "/catalogs")
     def catalogs(current: Actor = Depends(require("read"))):
         with store.db() as conn:
-            return store.list(conn, current.binding, "catalog")
+            return [item | {"id": item["name"] if item.get("version", 1) == 1 else f"{item['name']}@{item['version']}"}
+                    for item in store.list(conn, current.binding, "catalog")]
 
     @app.post(prefix + "/catalogs", status_code=201)
     def save_catalog(data: Catalog, current: Actor = Depends(require("publish"))):
         if len({item.id for item in data.controls}) != len(data.controls):
             raise ValueError("Control identifiers must be unique")
         with store.db(write=True) as conn:
-            result = store.put(conn, current.binding, "catalog", data.name, data.model_dump(mode="json"))
-            store.audit(conn, current.binding, current.username, "compliance.catalog_created", data.name)
-        return result
+            key = data.name if data.version == 1 else f"{data.name}@{data.version}"
+            result = store.put(conn, current.binding, "catalog", key, data.model_dump(mode="json"), tag=data.name,
+                               assign_version=False)
+            store.audit(conn, current.binding, current.username, "compliance.catalog_created", key)
+        return result | {"id": key}
+
+    @app.get(prefix + "/profiles/{profile}/compliance-exceptions")
+    def list_exceptions(profile: str, current: Actor = Depends(require("read"))):
+        approved = profile_for(current, profile)
+        with store.db() as conn:
+            return control_exceptions(conn, current, approved.id)
+
+    @app.post(prefix + "/compliance-exceptions", status_code=201)
+    def approve_exception(payload: ExceptionRequest, current: Actor = Depends(require("approve"))):
+        profile_for(current, payload.profile)
+        if SECRET_PATTERN.search(payload.rationale):
+            raise ValueError("Remove potential credential material from the exception")
+        with store.db(write=True) as conn:
+            selected = Catalog.model_validate(store.get(conn, current.binding, "catalog", payload.catalog)) if payload.catalog else None
+            control = next((rule for rule in (selected.controls if selected else built_in_controls()) if rule.id == payload.control_id), None)
+            if control is None:
+                raise ValueError("Select a control from the approved catalog")
+            record = ControlException(
+                profile=payload.profile, control_id=control.id, control_digest=control_digest(control),
+                rationale=payload.rationale, reviewer=current.username, expires_at=utcnow() + timedelta(hours=payload.hours),
+            )
+            store.put(conn, current.binding, "control_exception", record.id, record.model_dump(mode="json"), tag=record.profile)
+            store.audit(conn, current.binding, current.username, "compliance.exception_approved", record.id, {"control": control.id})
+        return record
 
     async def limited_body(request: Request) -> bytes:
         data = bytearray()
@@ -421,6 +466,28 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             suggestions = store.list(conn, current.binding, "model_suggestion", tag=document_id, limit=100)
         return {"document": document, "requirements": requirements, "suggestions": suggestions}
 
+    def knowledge_records(conn, current: Actor):
+        requirements = [
+            Requirement.model_validate(item) for item in store.current_requirements(conn, current.binding)
+        ]
+        links = store.list(conn, current.binding, "requirement_link", limit=-1)
+        return requirements, links
+
+    @app.get(prefix + "/requirements/knowledge")
+    def requirement_knowledge(current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            return project_knowledge(*knowledge_records(conn, current))
+
+    @app.post(prefix + "/requirements/knowledge", status_code=201)
+    def record_requirement_link(payload: LinkReview, current: Actor = Depends(require("publish"))):
+        with store.db(write=True) as conn:
+            requirements, links = knowledge_records(conn, current)
+            record = make_link(payload, requirements, links, current.username, cfg.requirement_precedence(*current.binding))
+            store.put(conn, current.binding, "requirement_link", record["id"], record, tag=payload.source_id)
+            store.audit(conn, current.binding, current.username, f"requirement.{payload.relation}",
+                        payload.source_id, {"target_id": payload.target_id, "decision_id": record["id"]})
+        return record
+
     @app.get(prefix + "/inference/status")
     def inference_status(current: Actor = Depends(require("assistant"))):
         config = cfg.model_provider(*current.binding)
@@ -480,11 +547,21 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                 return store.get(conn, current.binding, "requirement", suggestion["requirement_id"])
             document = store.get(conn, current.binding, "document", document_id)
             source = next(item for item in document["segments"] if item["reference"] == suggestion["source_ref"])
+            citation = SourceSpan.model_validate(suggestion["source"]) if suggestion.get("source") else None
+            if citation and (citation.document_sha256 != document["sha256"] or citation.reference != source["reference"]
+                             or citation.end > len(source["text"])):
+                raise ValueError("Suggestion source no longer matches this document")
             requirement = Requirement(
                 requirement_id="model-" + suggestion_id, document_id=document_id,
-                source_ref=source["reference"], original=source["text"], owner=None, intent=suggestion["intent"],
+                source_ref=source["reference"], original=source["text"][citation.start:citation.end] if citation else source["text"],
+                source=citation, owner=None, intent=suggestion["intent"],
                 state="NEEDS_CLARIFICATION", questions=["Confirm the business owner and scope.", *suggestion["clarifications"]],
             )
+            requirement.interpretation = InterpretationProposal(
+                origin="model", intent=requirement.intent, model_suggestion_id=suggestion_id,
+                meaning=requirement.intent if isinstance(requirement.intent, BusinessIntent) else None,
+            )
+            requirement.dependencies = dependencies(requirement.intent)
             saved = store.put(conn, current.binding, "requirement", requirement.requirement_id,
                               requirement.model_dump(mode="json"), tag=document_id)
             store.update(conn, current.binding, "model_suggestion", suggestion_id,
@@ -509,6 +586,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         with store.db(write=True) as conn:
             requirements = [Requirement.model_validate(store.get(conn, current.binding, "requirement", item))
                             for item in payload.requirement_ids]
+            enforce_publication(requirements, project_knowledge(*knowledge_records(conn, current)))
             desired = DesiredState(name=payload.name, profile=project_profile.id, approved_by=current.username,
                                    requirements=build_items(requirements))
             saved = store.put(conn, current.binding, "desired", desired.id, desired.model_dump(mode="json"), tag=project_profile.id)
@@ -521,6 +599,21 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
         approved = profile_for(current, profile)
         with store.db() as conn:
             return store.list(conn, current.binding, "desired", tag=approved.id, limit=30)
+
+    @app.post(prefix + "/greenfield/plans", status_code=201)
+    def greenfield_design(payload: GreenfieldDesign, current: Actor = Depends(require("publish"))):
+        with store.db(write=True) as conn:
+            desired = DesiredState.model_validate(store.get(conn, current.binding, "desired", payload.desired_id)) if payload.desired_id else None
+            plan = design_plan(payload, desired)
+            store.put(conn, current.binding, "greenfield_plan", plan["id"], plan)
+            store.audit(conn, current.binding, current.username, "greenfield.design_reviewed", plan["id"],
+                        {"missing": len(plan["missing"]), "status": plan["status"]})
+        return plan
+
+    @app.get(prefix + "/greenfield/plans")
+    def greenfield_history(current: Actor = Depends(require("read"))):
+        with store.db() as conn:
+            return store.list(conn, current.binding, "greenfield_plan", limit=20)
 
     @app.get(prefix + "/desired/{desired_id}")
     def desired_record(desired_id: str, current: Actor = Depends(require("read"))):
@@ -563,7 +656,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             if snapshot.mode == "endpoint_import":
                 raise ValueError("Imported endpoint reports cannot be used for execution")
             plan = compile_plan(snapshot, desired, profile.scope_dn, current.username,
-                                configuration_digest=configuration_digest(profile))
+                                configuration_digest=configuration_digest(profile), windows_controls=profile.windows_controls)
             impact = simulate(snapshot, plan)
             if impact.introduced_cycles:
                 from .planning import plan_digest
@@ -634,7 +727,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             denied = None
             if current.username != plan.requested_by:
                 denied = "Only the requesting operator can start this plan"
-            elif not profile.execution:
+            elif not profile.enabled_for(plan.operations):
                 denied = "Execution connector is unavailable"
             try:
                 approval = Approval.model_validate(store.get(conn, current.binding, "approval", f"{plan.id}:{action}"))

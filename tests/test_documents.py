@@ -6,7 +6,7 @@ import pytest
 from reportlab.pdfgen import canvas
 
 from adie.analysis import lifecycle
-from adie.documents import extract, parse_document
+from adie.documents import build_items, extract, parse_document
 
 
 def zipped(parts):
@@ -55,6 +55,23 @@ def test_fictional_enterprise_requirements_have_expected_source_spans_and_confli
     assert {int(item.source_ref.split()[1]) for item in items} == expected
     assert sorted(item.requirement_id.split("-", 1)[1] for item in items
                   if any("conflicts" in question for question in item.questions)) == ["ACC-01", "ACC-02"]
+
+
+def test_prose_keeps_language_conditions_and_clause_citations():
+    data = ("Créez l’unité d’organisation Agence. Les stagiaires ne doivent pas accéder au partage Dossiers.\n"
+            "Archive staff must have read access to the Records share except for trainees.").encode()
+    document = parse_document("procedures.txt", data)
+    root, denial, access = extract(document)
+    assert root.intent.target.path == "Agence"
+    assert denial.intent.effect == "deny" and denial.source.language == "fr"
+    assert access.intent.exceptions == ["except for trainees"]
+    assert access.intent.modality == "conditional" and access.source.language == "en"
+    for item in (root, denial, access):
+        segment = next(line for line in document.segments if line.reference == item.source_ref)
+        assert segment.text[item.source.start:item.source.end] == item.original
+        assert item.source.document_sha256 == document.sha256
+    with pytest.raises(ValueError, match="approved requirements"):
+        build_items([root, denial, access])
 
 
 @pytest.mark.parametrize("name,data", [

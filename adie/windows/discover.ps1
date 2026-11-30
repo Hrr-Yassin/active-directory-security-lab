@@ -48,14 +48,25 @@ function Add-Link {
     }
 }
 
+function Resolve-PrincipalSid {
+    param([string]$Account)
+    try {
+        if ($Account -match '^S-1-') { return [Security.Principal.SecurityIdentifier]::new($Account).Value }
+        [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch [System.Security.Principal.IdentityNotMappedException] { $null }
+}
+
 function Format-Aces {
     param($Access)
     @($Access | ForEach-Object {
         @{
             trustee = [string]$_.IdentityReference; access = [string]$_.AccessControlType
+            sid = Resolve-PrincipalSid ([string]$_.IdentityReference)
             rights = if ($_.PSObject.Properties['ActiveDirectoryRights']) { [string]$_.ActiveDirectoryRights } else { [string]$_.FileSystemRights }
+            rights_mask = if ($_.PSObject.Properties['ActiveDirectoryRights']) { [int]$_.ActiveDirectoryRights } else { [int]$_.FileSystemRights }
             inherited = [bool]$_.IsInherited
             inheritance = if ($_.PSObject.Properties['InheritanceType']) { [string]$_.InheritanceType } else { [string]$_.InheritanceFlags }
+            inherit_only = [bool]($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)
             object_type = if ($_.PSObject.Properties['ObjectType']) { [string]$_.ObjectType } else { $null }
             inherited_object_type = if ($_.PSObject.Properties['InheritedObjectType']) { [string]$_.InheritedObjectType } else { $null }
         }
@@ -295,10 +306,12 @@ Observe 'resource' 'Get-SmbShareAccess / Get-Acl' {
             $share = Get-SmbShare -Name $name
             $acl = Get-Acl -LiteralPath $share.Path
             $access = @(Get-SmbShareAccess -Name $name | ForEach-Object {
-                @{ trustee = $_.AccountName; rights = [string]$_.AccessRight; access = [string]$_.AccessControlType }
+                @{ trustee = $_.AccountName; sid = Resolve-PrincipalSid $_.AccountName
+                    rights = [string]$_.AccessRight; access = [string]$_.AccessControlType }
             })
             Add-Entity 'resource' 'resource' @{ Name = $name } @{
                 path = $share.Path; encrypted = [bool]$share.EncryptData; share_access = $access; ntfs_acl = (Format-Aces $acl.Access)
+                ntfs_canonical = [bool]$acl.AreAccessRulesCanonical; ntfs_inheritance_protected = [bool]$acl.AreAccessRulesProtected
             } ('smb:' + $server + '/' + $name)
             $rows.Add(@{ name = $name; share_entries = $access.Count; owner = $acl.Owner })
         } catch { $unread++ }
@@ -332,12 +345,16 @@ Observe 'laps' 'Schema metadata / expiry indicators' {
     $schema = (Get-ADRootDSE -Server $server).SchemaNamingContext
     $modern = @(Get-ADObject -Server $server -SearchBase $schema -LDAPFilter '(lDAPDisplayName=msLAPS-PasswordExpirationTime)').Count -gt 0
     $legacy = @(Get-ADObject -Server $server -SearchBase $schema -LDAPFilter '(lDAPDisplayName=ms-Mcs-AdmPwdExpirationTime)').Count -gt 0
+    $encrypted = @(Get-ADObject -Server $server -SearchBase $schema -LDAPFilter '(lDAPDisplayName=msLAPS-EncryptedPassword)').Count -gt 0
     $expiry = if ($modern) {
         @(Get-ADComputer -LDAPFilter '(msLAPS-PasswordExpirationTime>=1)' @search).Count
     } else { $null }
+    # The presence filter requests ordinary computer metadata only.
+    $backup = if ($encrypted) { @(Get-ADComputer -LDAPFilter '(msLAPS-EncryptedPassword=*)' @search).Count } else { $null }
     @{
         modern_schema = $modern; legacy_schema = $legacy
-        modern_expiry_indicators = $expiry; partial = ($expiry -gt $limit)
+        modern_expiry_indicators = $expiry; encrypted_backup_presence_count = $backup
+        encrypted_schema = $encrypted; partial = ($expiry -gt $limit -or $backup -gt $limit)
     }
 }
 Observe 'scope' 'Get-ADOrganizationalUnit by approved DN' {

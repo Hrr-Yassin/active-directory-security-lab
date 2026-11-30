@@ -1,15 +1,19 @@
 from collections import defaultdict, deque
 from datetime import timedelta
 from hashlib import sha256
+from itertools import combinations
 import json
 from typing import NamedTuple
 
+from .access import PrincipalResolver, calculate
 from .compliance import evaluate_value
 from .discovery import parent_dn
 from .models import (
-    AssertionIntent, Contract, DesiredState, DesignIntent, Entity, Finding, Intent, MembershipIntent, ObjectIntent,
-    ObjectRef, Operation, Plan, Snapshot, utcnow,
+    AssertionIntent, BusinessIntent, Contract, DesiredState, DesignIntent, Entity, Finding, Intent, MembershipIntent, ObjectIntent,
+    DelegationControl, GpoLinkControl, GpoRegistryControl, NtfsControl, ObjectRef, Operation, Plan, Relationship,
+    ShareControl, Snapshot, WindowsControl, WindowsIntent, WindowsOperation, WindowsRef, WindowsState, utcnow,
 )
+from .prose import normalize_term
 
 
 def canonical(value: object) -> str:
@@ -73,7 +77,21 @@ def intent_key(intent: Intent) -> str:
         return f"{intent.member.key} → {intent.group.key}"
     if isinstance(intent, AssertionIntent):
         return f"setting:{intent.section}/{intent.attribute}"
+    if isinstance(intent, WindowsIntent):
+        return f"windows:{intent.control}"
+    if isinstance(intent, BusinessIntent):
+        resource = normalize_term(intent.resource or intent.subject)
+        actors = ", ".join(sorted(normalize_term(actor) for actor in intent.actors))
+        return f"{intent.family}:{actors} → {resource}" if actors else f"{intent.family}:{resource}"
     return f"{intent.category}:{intent.subject.casefold()}"
+
+
+def opposing_intents(left: Intent, right: Intent) -> bool:
+    if isinstance(left, BusinessIntent) and isinstance(right, BusinessIntent):
+        if not left.actors or not right.actors or not left.resource or not right.resource:
+            return False
+        return {left.effect, right.effect} == {"allow", "deny"}
+    return canonical(left.model_dump(mode="json")) != canonical(right.model_dump(mode="json"))
 
 
 def contradictions(items: list) -> dict[str, list[str]]:
@@ -83,8 +101,12 @@ def contradictions(items: list) -> dict[str, list[str]]:
             intents[intent_key(item.intent)].append(item)
     conflicts = {}
     for key, values in intents.items():
-        if len({canonical(value.intent.model_dump(mode="json")) for value in values}) > 1:
-            conflicts[key] = [value.requirement_id for value in values]
+        opposing = {
+            item.requirement_id for left, right in combinations(values, 2)
+            if opposing_intents(left.intent, right.intent) for item in (left, right)
+        }
+        if opposing:
+            conflicts[key] = sorted(opposing)
     return dict(sorted(conflicts.items()))
 
 
@@ -126,8 +148,9 @@ def compare(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None) -> 
     for item in desired.requirements:
         intent = item.intent
         common = dict(requirement_id=item.requirement_id, target=intent_key(intent))
-        if isinstance(intent, DesignIntent):
-            output.append(Finding(**common, status="UNSUPPORTED", expected=intent.specification,
+        if isinstance(intent, (DesignIntent, BusinessIntent)):
+            expected = intent.specification if isinstance(intent, DesignIntent) else intent.model_dump(mode="json")
+            output.append(Finding(**common, status="UNSUPPORTED", expected=expected,
                                   detail="Approved architecture guidance requires a manual implementation or measurement."))
             continue
         if isinstance(intent, AssertionIntent):
@@ -138,6 +161,17 @@ def compare(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None) -> 
             output.append(Finding(**common, status=state, expected=intent.expected, observed=actual,
                                   evidence_ids=[section.evidence.id] if section else [],
                                   detail="Read-only deployment gate." if intent.deployment_gate else "Read-only configuration assertion."))
+            continue
+        if isinstance(intent, WindowsIntent):
+            section = snapshot.sections.get(f"native.{intent.control}")
+            usable = section and section.evidence.visibility.usable and not stale
+            fact = WindowsState.model_validate(section.values["state"]) if usable and "state" in section.values else None
+            status = "UNKNOWN" if fact is None else "MATCH" if (
+                type(fact.value) is type(intent.desired) and fact.value == intent.desired
+            ) else "DIFFERENT"
+            output.append(Finding(**common, status=status, expected=intent.desired, observed=fact.value if fact else None,
+                                  evidence_ids=[section.evidence.id] if section else [],
+                                  detail="Configured Windows state. Effective behavior requires separate evidence."))
             continue
         if not scope or stale:
             scope_fact = snapshot.sections.get("scope")
@@ -295,7 +329,56 @@ def plan_digest(plan: Plan) -> str:
     return digest(plan.model_dump(mode="json", exclude={"digest"}))
 
 
-def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None, requester: str, *, configuration_digest: str = "") -> Plan:
+def compile_windows(snapshot: Snapshot, desired: DesiredState, findings: list[Finding], controls: list[WindowsControl]):
+    approved = {item.id: item for item in controls}
+    sources = {item.requirement_id: item for item in desired.requirements if isinstance(item.intent, WindowsIntent)}
+    operations, blockers, boundaries = [], [], set()
+    for finding in findings:
+        item = sources.get(finding.requirement_id)
+        if not item:
+            continue
+        intent = item.intent
+        control = approved.get(intent.control)
+        if not control or not control.allows(intent.desired) or not item.trace:
+            blockers.append(f"Windows control {intent.control} requires enrollment, a supported value and an approved source.")
+            continue
+        if finding.status != "DIFFERENT":
+            continue
+        before = WindowsState.model_validate(snapshot.sections[f"native.{intent.control}"].values["state"])
+        if not control.allows(before.value) or before.value == intent.desired:
+            blockers.append(f"Windows control {intent.control} has a configuration outside supported restoration.")
+            continue
+        if control.boundary in boundaries:
+            blockers.append(f"Multiple changes share one native state boundary at {intent.control}.")
+            continue
+        boundaries.add(control.boundary)
+        privilege = {
+            "gpo_registry": "Edit settings on the enrolled pilot GPO",
+            "gpo_link": "Write the Group Policy link on the enrolled pilot OU",
+            "smb_share": "Manage the enrolled SMB share security descriptor",
+            "ntfs": "Write the DACL on the enrolled Windows directory",
+            "ou_delegation": "Write the DACL on the enrolled pilot OU",
+        }[control.target.kind]
+        operations.append(WindowsOperation(
+            id=digest(["windows", control.model_dump(mode="json")])[:24],
+            target=WindowsRef(path=control.id), control=control, before=before,
+            after=intent.desired, requirement_id=item.requirement_id, privilege=privilege,
+            verification="Read the exact target through an independent Windows session and check unchanged surrounding state",
+            rollback="Restore the captured value or ACE if target identity and the verified revision still match",
+        ))
+    operations.sort(key=lambda operation: (isinstance(operation.control.target, GpoLinkControl), operation.target.path))
+    for operation in operations:
+        target = operation.control.target
+        if isinstance(target, GpoLinkControl):
+            operation.dependencies = [
+                setting.id for setting in operations if isinstance(setting.control.target, GpoRegistryControl)
+                and setting.control.target.gpo_id.casefold() == target.gpo_id.casefold()
+            ]
+    return operations, blockers
+
+
+def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None, requester: str, *,
+                 configuration_digest: str = "", windows_controls: list[WindowsControl] | None = None) -> Plan:
     if snapshot.profile != desired.profile:
         raise ValueError("Desired state and snapshot profiles differ")
     scope = scope_of(snapshot, scope_dn)
@@ -348,7 +431,7 @@ def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None
         if found.status != "DIFFERENT":
             continue
         intent = base[found.requirement_id]
-        if isinstance(intent, AssertionIntent):
+        if isinstance(intent, (AssertionIntent, WindowsIntent)):
             continue
         ref = target_ref(intent)
         entity = scope.locate(ref)
@@ -389,10 +472,12 @@ def compile_plan(snapshot: Snapshot, desired: DesiredState, scope_dn: str | None
         if op.id in unique and unique[op.id].after != op.after:
             blockers.append(f"Conflicting operations for {op.target.path}")
         unique.setdefault(op.id, op)
+    native, native_blockers = compile_windows(snapshot, desired, findings, windows_controls or [])
+    blockers.extend(native_blockers)
     plan = Plan(
         profile=snapshot.profile, snapshot_id=snapshot.id, desired_id=desired.id, desired_version=desired.version,
         requested_by=requester, scope_dn=scope.dn, scope_id=scope.identity,
-        configuration_digest=configuration_digest, operations=list(unique.values()),
+        configuration_digest=configuration_digest, operations=[*unique.values(), *native],
         blockers=sorted(set(blockers)), digest="",
     )
     return plan.model_copy(update={"digest": plan_digest(plan)})
@@ -409,6 +494,10 @@ class Impact(Contract):
     evidence_ids: list[str]
     risk: str
     risk_factors: list[str]
+    affected_ids: list[str] = []
+    projected_changes: list[dict] = []
+    access_projections: list[dict] = []
+    access_pairs_not_evaluated: int = 0
 
 
 def reachable(start: str, adjacency: dict[str, set[str]]) -> set[str]:
@@ -420,6 +509,59 @@ def reachable(start: str, adjacency: dict[str, set[str]]) -> set[str]:
                 visited.add(item)
                 pending.append(item)
     return visited - {start}
+
+
+def project_resource(snapshot: Snapshot, operation: WindowsOperation, resolver: PrincipalResolver):
+    target = operation.control.target
+    if not isinstance(target, (ShareControl, NtfsControl)):
+        return None
+    resource = next((
+        item for item in snapshot.entities if item.kind == "resource" and item.evidence.visibility.usable
+        and item.name.casefold() == target.share.casefold()
+        and str(item.attributes.get("path", "")).casefold() == target.local_path.casefold()
+    ), None)
+    if not resource:
+        return None
+    field = "share_access" if isinstance(target, ShareControl) else "ntfs_acl"
+    seen = resource.attributes.get(field)
+    if not isinstance(seen, list):
+        return None
+    candidates = [
+        index for index, entry in enumerate(seen) if isinstance(entry, dict) and entry.get("access", "").casefold() == "allow"
+        and not entry.get("inherited") and resolver.resolve(entry, resource.evidence).sid == target.trustee.sid
+    ]
+    if operation.after and not candidates:
+        entry = {"sid": target.trustee.sid, "access": "Allow", "rights": target.rights}
+        if isinstance(target, NtfsControl):
+            entry["rights_mask"] = 1 if target.rights == "read" else 3
+        # Explicit allows precede inherited ACEs in the supported canonical DACL.
+        start = next((index for index, item in enumerate(seen) if isinstance(item, dict) and item.get("inherited")), len(seen))
+        seen.insert(start, entry)
+    elif operation.after is False and len(candidates) == 1:
+        del seen[candidates[0]]
+    else:
+        return None
+    return resource
+
+
+def access_projections(snapshot: Snapshot, projected: Snapshot, affected: set[str], resources: set[str]):
+    users = sorted(item.id for item in snapshot.entities if item.kind == "user" and item.id in affected
+                   and item.evidence.visibility.usable)
+    resources = sorted(resources)
+    limit = 120
+    omitted = max(0, len(users) * len(resources) - limit)
+    rows = []
+    for principal in users:
+        for resource in resources:
+            if len(rows) >= limit:
+                return rows, omitted
+            actual = calculate(snapshot, principal, resource, "list")
+            forecast = calculate(projected, principal, resource, "list")
+            rows.append({
+                "principal_id": principal, "resource_id": resource, "operation": "list", "before": actual["status"],
+                "after": forecast["status"], "evidence_ids": sorted(set(actual["evidence_ids"] + forecast["evidence_ids"])),
+            })
+    return rows, omitted
 
 
 def simulate(snapshot: Snapshot, plan: Plan) -> Impact:
@@ -447,6 +589,9 @@ def simulate(snapshot: Snapshot, plan: Plan) -> Impact:
         return identity
 
     for operation in plan.operations:
+        if isinstance(operation, WindowsOperation):
+            evidence.add(snapshot.sections[f"native.{operation.control.id}"].evidence.id)
+            continue
         target = identifier(operation.target)
         affected.add(target)
         if operation.member:
@@ -465,7 +610,38 @@ def simulate(snapshot: Snapshot, plan: Plan) -> Impact:
             affected.update(difference)
 
     policy_names = set()
+    resource_names = set()
+    resource_ids = set()
+    projected = snapshot.model_copy(deep=True)
+    resolver = PrincipalResolver(snapshot)
+    unresolved_controls = []
+    changed = []
     for operation in plan.operations:
+        before_value = operation.before.value if isinstance(operation, WindowsOperation) else operation.before
+        changed.append({"operation_id": operation.id, "target": operation.target.key, "before": before_value, "after": operation.after})
+        if isinstance(operation, WindowsOperation):
+            target = operation.control.target
+            if isinstance(target, (GpoLinkControl, GpoRegistryControl, DelegationControl)):
+                affected.update({
+                    item.id for item in snapshot.entities if item.dn and (
+                        item.dn.casefold().endswith("," + target.pilot_ou.casefold()) or item.dn.casefold() == target.pilot_ou.casefold()
+                    )
+                })
+            if isinstance(target, (GpoLinkControl, GpoRegistryControl)):
+                policy_names.add(target.name)
+            if not isinstance(target, (GpoLinkControl, GpoRegistryControl)):
+                group = next((item for item in snapshot.entities if item.kind == "group" and item.sid == target.trustee.sid), None)
+                if group:
+                    affected.add(group.id)
+                    affected.update(principal for principal in adjacency if group.id in reachable(principal, adjacency))
+            if isinstance(target, (ShareControl, NtfsControl)):
+                resource_names.add(target.share)
+                resource = project_resource(projected, operation, resolver)
+                if resource:
+                    resource_ids.add(resource.id)
+                else:
+                    unresolved_controls.append(operation.control.id)
+            continue
         candidate = managed_dn(operation.target, plan.scope_dn)
         while (candidate := parent_dn(candidate)):
             parent = by_dn.get(candidate.casefold())
@@ -474,15 +650,31 @@ def simulate(snapshot: Snapshot, plan: Plan) -> Impact:
                     policy_names.add(names[edge.target_id][1])
                     evidence.add(edge.evidence_id)
     group_names = {names[key][1].casefold() for key in affected if names.get(key, ("", ""))[0] == "group"}
-    resource_names = set()
+    affected_group_ids = {key for key in affected if names.get(key, ("", ""))[0] == "group"}
     for entity in snapshot.entities:
-        if entity.kind != "resource":
+        if entity.kind != "resource" or not entity.evidence.visibility.usable:
             continue
         acls = [entry for field in ("share_access", "ntfs_acl") for entry in entity.attributes.get(field, [])]
-        if any(isinstance(entry, dict) and str(entry.get("trustee", "")).casefold().split("\\")[-1] in group_names
-               for entry in acls):
+        principals = [resolver.resolve(entry, entity.evidence).entity for entry in acls if isinstance(entry, dict)]
+        if any(item and item.id in affected_group_ids for item in principals):
             resource_names.add(entity.name)
+            resource_ids.add(entity.id)
             evidence.add(entity.evidence.id)
+    existing = {item.id for item in snapshot.entities}
+    # Apply graph deltas to a copy for calculating resource-side predictions.
+    membership = {(edge.source_id, edge.target_id): edge for edge in snapshot.relationships if edge.kind == "member_of"}
+    for (left, right), edge in membership.items():
+        if right not in adjacency.get(left, set()):
+            projected.relationships.remove(edge)
+    membership_evidence = snapshot.sections.get("membership")
+    if membership_evidence:
+        for left, linked in adjacency.items():
+            for right in linked:
+                if left in existing and right in existing and (left, right) not in membership:
+                    projected.relationships.append(Relationship(
+                        source_id=left, target_id=right, kind="member_of", evidence_id=membership_evidence.evidence.id,
+                    ))
+    predictions, omitted = access_projections(snapshot, projected, affected, resource_ids)
     tiers = {"low": 0, "medium": 1, "high": 2}
     risk = max((op.risk for op in plan.operations), key=tiers.get, default="low")
     factors = sorted({f"{op.kind} requires {op.privilege.lower()}" for op in plan.operations})
@@ -492,11 +684,14 @@ def simulate(snapshot: Snapshot, plan: Plan) -> Impact:
     ]
     if not snapshot.complete:
         hypotheses.append("Discovery contains coverage gaps. Additional dependencies can exist.")
+    if unresolved_controls:
+        hypotheses.append("Resource evidence could not be projected for " + ", ".join(unresolved_controls) + ".")
     return Impact(
         affected_users=sorted(names[key][1] for key in affected if names.get(key, ("", ""))[0] == "user"),
         affected_computers=sorted(names[key][1] for key in affected if names.get(key, ("", ""))[0] == "computer"),
         affected_groups=sorted(names[key][1] for key in affected if names.get(key, ("", ""))[0] == "group"),
         affected_policies=sorted(policy_names), related_resources=sorted(resource_names),
         introduced_cycles=sorted(cycles), hypotheses=hypotheses, evidence_ids=sorted(evidence), risk=risk,
-        risk_factors=factors,
+        risk_factors=factors, affected_ids=sorted(affected | resource_ids), projected_changes=changed,
+        access_projections=predictions, access_pairs_not_evaluated=omitted,
     )

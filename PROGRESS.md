@@ -8,6 +8,10 @@
 | P0 infrastructure | Fedora SELinux is Enforcing. Both existing guests were running. One DC snapshot and two workstation snapshots were listed. No guest or network configuration changed. |
 | P0 implementation | V2 supports scoped OU, global group and disabled user creation, description, direct membership and account disable over LDAPS. GPOs, resource ACLs and delegation have read paths. V2 acceptance is historical evidence. |
 | P1 evaluation | Fictional English, French and mixed-language inputs and human-labeled expectations are recorded before V3 extraction is evaluated. |
+| P1 deterministic acceptance | 35/36 precision, 35/35 recall, 35/35 source citations and 34/35 correct typed interpretations on 20 frozen briefs. The first five-document model run returned 0/9 labeled requirements. A second local transport run is recorded separately. |
+| P2 Windows pilot | Windows Server 2022 independently read back the registry setting, GPO link, SMB share ACE and NTFS ACE after four deliberate stale requests were rejected. Four initial states were independently restored and the pilot assets were removed. Scoped delegation is undergoing native diagnosis. |
+| P4 discovery | Fresh native inventory contained 110 objects and 129 relationships across 31 sections. The V3 resolver mapped 88/89 ACL rows from the captured native inventory. One external principal remains unresolved. |
+| P6 and P9 | Forest design and gated standalone-server tooling are implemented. Workspace restore recovered all 99 application records and 8/8 uploaded artifacts from a copy of V2 state. Native promotion requires a separately approved fresh server. |
 
 ## ADIE V2
 

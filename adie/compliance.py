@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta
+from hashlib import sha256
+import json
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, JsonValue, model_validator
 
-from .models import BaselineFinding, Contract, Key, Snapshot, utcnow
+from .models import BaselineFinding, Contract, Key, Sha256, Snapshot, new_id, utcnow
 
 MICROSOFT = "https://learn.microsoft.com/en-us/windows/security/operating-system-security/device-management/windows-security-configuration-framework/windows-security-baselines"
 LDAP = "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/ldap-signing"
@@ -41,6 +43,8 @@ class Control(Contract):
     predicates: list[Predicate] = Field(max_length=20)
     recommendation: str = Field(min_length=1, max_length=1200)
     limitation: str = Field(default="Evaluates the selected evidence scope and collection time.", max_length=1600)
+    version: int = Field(default=1, ge=1)
+    evidence_max_age_hours: int = Field(default=24, ge=1, le=720)
 
     @model_validator(mode="after")
     def source_link(self) -> "Control":
@@ -48,6 +52,30 @@ class Control(Contract):
         if source.scheme not in {"http", "https"} or not source.hostname or source.username or source.password:
             raise ValueError("Control sources require an HTTP(S) evidence reference")
         return self
+
+
+class ExceptionRequest(Contract):
+    profile: Key
+    control_id: Key
+    catalog: str | None = Field(default=None, max_length=95)
+    hours: int = Field(ge=1, le=2160)
+    rationale: str = Field(min_length=8, max_length=1000, pattern=r"\S")
+
+
+class ControlException(Contract):
+    id: str = Field(default_factory=new_id)
+    profile: Key
+    control_id: Key
+    control_digest: Sha256
+    rationale: str
+    reviewer: Key
+    approved_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime
+
+
+def control_digest(control: Control) -> str:
+    content = json.dumps(control.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256(content.encode()).hexdigest()
 
 
 def eq(section, key, expected) -> Predicate:
@@ -197,13 +225,17 @@ def evaluate_value(value, operator: str, expected) -> bool | None:
             return bool(value)
 
 
-def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None, *, as_of: datetime | None = None) -> list[BaselineFinding]:
+def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None, *, as_of: datetime | None = None,
+             exceptions: list[ControlException] | None = None) -> list[BaselineFinding]:
     controls = built_in_controls() if catalog is None else catalog
     results = []
     platform = snapshot.sections.get("host.platform")
     role = platform.values.get("domain_role") if platform and platform.evidence.visibility.usable else None
-    earliest = (as_of or utcnow()) - timedelta(hours=24)
+    now = as_of or utcnow()
+    approved = {item.control_digest: item for item in reversed(exceptions or []) if item.profile == snapshot.profile
+                and item.approved_at <= now < item.expires_at}
     for rule in controls:
+        earliest = now - timedelta(hours=rule.evidence_max_age_hours)
         predictions = []
         observed = {}
         references = []
@@ -237,10 +269,13 @@ def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None, *, as_of:
             status = "UNKNOWN"
         else:
             status = "COMPLIANT"
+        exception = approved.get(control_digest(rule)) if status == "NON_COMPLIANT" and approved else None
         results.append(BaselineFinding(
             id=rule.id, title=rule.title, description=rule.description, scope=rule.scope, source=rule.source,
-            severity=rule.severity, status=status, expected=[p.model_dump(mode="json") for p in rule.predicates],
+            severity=rule.severity, status="APPROVED_EXCEPTION" if exception else status,
+            expected=[p.model_dump(mode="json") for p in rule.predicates],
             observed=observed, evidence_id=references[0] if references else None, recommendation=rule.recommendation,
-            limitation=rule.limitation,
+            limitation=rule.limitation, version=rule.version, evidence_ids=list(dict.fromkeys(references)),
+            exception_id=exception.id if exception else None,
         ))
     return results

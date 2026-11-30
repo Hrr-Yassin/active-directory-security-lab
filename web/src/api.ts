@@ -16,8 +16,16 @@ export interface Ref { kind: string; path: string }
 export type Intent = { type: 'object'; target: Ref; description?: string | null; disabled?: boolean | null; require_existing?: boolean }
   | { type: 'membership'; member: Ref; group: Ref; present: boolean; require_existing?: boolean }
   | { type: 'design'; category: string; subject: string; specification: string }
+  | { type: 'business'; family: string; subject: string; action: string; actors: string[]; resource: string | null; effect: string; modality: string; access_level: string; constraints: string[]; exceptions: string[]; approval_authorities: string[]; verification: string[] }
   | { type: 'assertion'; section: string; attribute: string; operator: string; expected: unknown; deployment_gate: boolean }
-export interface Requirement { requirement_id: string; source_ref: string; original: string; owner: string | null; state: string; priority: string; scope: string | null; intent: Intent | null; questions: string[]; dependencies: string[]; review_note: string | null }
+export interface SourceSpan { document_sha256: string; reference: string; start: number; end: number; language: 'en' | 'fr' | 'mixed' | 'und' }
+export interface Requirement { requirement_id: string; source_ref: string; original: string; owner: string | null; state: string; priority: string; scope: string | null; intent: Intent | null; questions: string[]; dependencies: string[]; review_note: string | null; source?: SourceSpan | null; supporting_sources?: SourceSpan[]; interpretation?: { origin: string; intent: Intent; meaning: Extract<Intent, { type: 'business' }> | null } | null }
+export interface RequirementKnowledge {
+  conflicts: Record<string, string[]>
+  links: { id?: string; source_id: string; target_id: string; relation: string; reason?: string; reviewer?: string }[]
+  superseded: string[]
+  requirements: Pick<Requirement, 'requirement_id' | 'owner' | 'source_ref' | 'state' | 'original'>[]
+}
 export interface DocumentRecord { id: string; name: string; sha256: string; version: number; format: string; created_at: string; origin: string; purpose: string; truncated: boolean; exceptions: { source: string; issue: string }[] }
 export interface ModelSuggestion { id: string; provider: string; source_ref: string; state: string; intent: Intent; clarifications: string[] }
 export interface DocumentDetail { document: DocumentRecord & { segments: { reference: string; text: string }[] }; requirements: Requirement[]; suggestions?: ModelSuggestion[] }

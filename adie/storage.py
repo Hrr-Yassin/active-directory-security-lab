@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import hmac
 import json
@@ -70,7 +72,7 @@ class Store:
             conn.execute("PRAGMA journal_mode=WAL")
         with self.db(write=True) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            migrations = ("001_initial.sql", "002_model_usage.sql")
+            migrations = ("001_initial.sql", "002_model_usage.sql", "003_model_request_evidence.sql")
             if not 0 <= version <= len(migrations):
                 raise RuntimeError("Unsupported database schema. Restore a compatible backup before starting.")
             for number, name in enumerate(migrations[version:], version + 1):
@@ -86,30 +88,33 @@ class Store:
             SELECT COUNT(*) AS attempts,
                 COALESCE(SUM(CASE WHEN input_tokens IS NULL THEN reserved_tokens ELSE input_tokens+output_tokens END),0) AS tokens,
                 COALESCE(SUM(COALESCE(cost_micros,reserved_cost_micros)),0) AS cost_micros,
-                SUM(CASE WHEN input_tokens IS NULL THEN 1 ELSE 0 END) AS estimated_attempts
+                SUM(CASE WHEN input_tokens IS NULL THEN 1 ELSE 0 END) AS estimated_attempts,
+                COALESCE(SUM(duration_ms),0) AS duration_ms,
+                SUM(CASE WHEN status='COMPLETED' THEN 1 ELSE 0 END) AS completed
             FROM model_usage WHERE organization=? AND project=? AND provider=? AND day=?
         """, (*binding, provider, utcnow().date().isoformat())).fetchone()
-        return dict(row) | {"estimated_attempts": row["estimated_attempts"] or 0}
+        return dict(row) | {"estimated_attempts": row["estimated_attempts"] or 0, "completed": row["completed"] or 0}
 
     def reserve_model(self, binding: Binding, actor: str, provider: str, tokens: int, cost: int,
-                      token_limit: int, cost_limit: int) -> str | None:
+                      token_limit: int, cost_limit: int, *, request_id=None, document_id=None) -> str | None:
         with self.db(write=True) as conn:
             usage = self.model_usage(conn, binding, provider)
             if usage["tokens"] + tokens > token_limit or usage["cost_micros"] + cost > cost_limit:
                 return None
             identifier = new_id()
             conn.execute("""
-                INSERT INTO model_usage(id,organization,project,actor,provider,day,status,reserved_tokens,reserved_cost_micros)
-                VALUES (?,?,?,?,?,?,'RESERVED',?,?)
-            """, (identifier, *binding, actor, provider, utcnow().date().isoformat(), tokens, cost))
+                INSERT INTO model_usage(id,organization,project,actor,provider,day,status,reserved_tokens,
+                    reserved_cost_micros,request_id,document_id)
+                VALUES (?,?,?,?,?,?,'RESERVED',?,?,?,?)
+            """, (identifier, *binding, actor, provider, utcnow().date().isoformat(), tokens, cost, request_id, document_id))
             return identifier
 
-    def finish_model(self, binding: Binding, identifier: str, status: str, *, tokens=None, cost=None):
+    def finish_model(self, binding: Binding, identifier: str, status: str, *, tokens=None, cost=None, duration_ms=None):
         with self.db(write=True) as conn:
             conn.execute("""
-                UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cost_micros=?
+                UPDATE model_usage SET status=?,input_tokens=?,output_tokens=?,cost_micros=?,duration_ms=?
                 WHERE organization=? AND project=? AND id=? AND status='RESERVED'
-            """, (status, *(tokens or (None, None)), cost, *binding, identifier))
+            """, (status, *(tokens or (None, None)), cost, duration_ms, *binding, identifier))
 
     def set_user(self, binding: Binding, username: str, password: str | None, role: str):
         with self.db(write=True) as conn:
@@ -173,12 +178,13 @@ class Store:
         with self.db(write=True) as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
 
-    def put(self, conn, binding: Binding, kind: str, record_id: str, value: dict, *, tag: str = "") -> dict:
+    def put(self, conn, binding: Binding, kind: str, record_id: str, value: dict, *, tag: str = "",
+            assign_version: bool = True) -> dict:
         row = conn.execute("""
             SELECT COALESCE(MAX(version), 0)+1 FROM records WHERE organization=? AND project=? AND kind=? AND tag=?
         """, (*binding, kind, tag)).fetchone()
         version = row[0]
-        if "version" in value:
+        if assign_version and "version" in value:
             value = value | {"version": version}
         conn.execute("INSERT INTO records VALUES (?,?,?,?,?,?,?,?)",
                      (*binding, kind, record_id, tag, version, utcnow().isoformat(), canonical(value)))
@@ -205,6 +211,21 @@ class Store:
             sql = "SELECT payload FROM records WHERE organization=? AND project=? AND kind=? AND tag=? ORDER BY version DESC LIMIT ?"
             args = (*binding, kind, tag, limit)
         return [json.loads(row["payload"]) for row in conn.execute(sql, args)]
+
+    def current_requirements(self, conn, binding: Binding) -> list[dict]:
+        rows = conn.execute("""
+            SELECT r.payload FROM records r
+            JOIN records d ON d.organization=r.organization AND d.project=r.project
+                AND d.kind='document' AND d.id=r.tag
+            WHERE r.organization=? AND r.project=? AND r.kind='requirement' AND NOT EXISTS (
+                SELECT 1 FROM records newer
+                WHERE newer.organization=d.organization AND newer.project=d.project AND newer.kind='document'
+                    AND newer.tag=d.tag AND newer.version>d.version
+                    AND json_extract(newer.payload, '$.purpose')=json_extract(d.payload, '$.purpose')
+            )
+            ORDER BY r.created_at
+        """, binding)
+        return [json.loads(row["payload"]) for row in rows]
 
     def audit(self, conn, binding: Binding, actor: str, action: str, target: str | None, detail: dict | None = None):
         conn.execute("""
@@ -253,10 +274,16 @@ class Store:
     def recover(self):
         with self.db(write=True) as conn:
             for row in conn.execute("SELECT * FROM tasks WHERE status='RUNNING'").fetchall():
+                receipts = self.receipts(conn, row["id"])
+                pending = row["active_operation"] or any(item.get("status") == "UNKNOWN" for item in receipts)
+                modified = any(item.get("status") in {"VERIFIED", "ROLLED_BACK"} for item in receipts)
+                status = "UNKNOWN" if pending else "PARTIAL" if modified else "INTERRUPTED"
+                code = "NATIVE_WRITE_INTERRUPTED" if pending else "WORKER_INTERRUPTED_AFTER_WRITE" if modified else "WORKER_INTERRUPTED"
                 conn.execute("""
-                    UPDATE tasks SET status='INTERRUPTED', detail='WORKER_INTERRUPTED', finished_at=? WHERE id=?
-                """, (utcnow().isoformat(), row["id"]))
-                self.audit(conn, Binding(row["organization"], row["project"]), "worker", "task.interrupted", row["id"])
+                    UPDATE tasks SET status=?, detail=?, finished_at=? WHERE id=?
+                """, (status, code, utcnow().isoformat(), row["id"]))
+                self.audit(conn, Binding(row["organization"], row["project"]), "worker", "task.interrupted", row["id"],
+                           {"status": status, "code": code})
 
     def claim(self) -> dict | None:
         with self.db(write=True) as conn:
@@ -288,6 +315,8 @@ class Store:
             conn.execute("""
                 INSERT INTO receipts SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM receipts WHERE task_id=?
             """, (task_id, canonical(receipt), task_id))
+            conn.execute("UPDATE tasks SET active_operation=NULL WHERE id=? AND active_operation=?",
+                         (task_id, receipt["operation_id"]))
 
     def receipts(self, conn, task_id: str):
         return [json.loads(row["payload"]) for row in conn.execute(

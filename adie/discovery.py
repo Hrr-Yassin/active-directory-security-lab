@@ -14,7 +14,7 @@ from pydantic import Field
 from .models import Contract, Entity, Evidence, Observation, Relationship, Snapshot, Visibility, utcnow
 from .settings import Endpoint, Profile, Settings
 
-Script = Literal["discover", "endpoint", "operation", "measure"]
+Script = Literal["discover", "endpoint", "controls", "measure"]
 ENDPOINT_SECTIONS = (
     "platform", "network", "services", "firewall", "defender", "smb", "lsa", "audit",
     "policy_result", "laps_effective", "sysmon",
@@ -34,7 +34,7 @@ class ConnectorError(RuntimeError):
 
 
 def invoke(settings: Settings, endpoint: Endpoint, script: Script, options: dict | None = None) -> dict:
-    if script not in ("discover", "endpoint", "operation", "measure"):
+    if script not in ("discover", "endpoint", "controls", "measure"):
         raise ValueError("Unknown reviewed script")
     source = files("adie.windows").joinpath(script + ".ps1").read_text(encoding="utf-8")
     try:
@@ -242,15 +242,20 @@ def failure_snapshot(profile: Profile, error: ConnectorError) -> Snapshot:
 
 def discover(settings: Settings, profile: Profile) -> Snapshot:
     requested = set(profile.sections)
-    unexpected = requested - set(DIRECTORY_SECTIONS) - {f"host.{name}" for name in ENDPOINT_SECTIONS}
+    enrolled = {f"native.{item.id}": item for item in profile.windows_controls}
+    unexpected = requested - set(DIRECTORY_SECTIONS) - {f"host.{name}" for name in ENDPOINT_SECTIONS} - enrolled.keys()
     if unexpected:
         raise ValueError("Unknown requested discovery section")
+    windows_controls = [control for section, control in enrolled.items() if not requested or section in requested]
+    directory_sections = requested.intersection(DIRECTORY_SECTIONS)
+    if windows_controls:
+        directory_sections.update(("domain", "scope"))
     try:
         raw = RawInventory.model_validate(invoke(settings, profile.endpoint, "discover", {
             "expected_domain": profile.expected_domain, "expected_forest": profile.expected_forest,
             "collection_base": profile.collection_base, "collection_depth": profile.collection_depth,
             "query_limit": profile.query_limit,
-            "sections": sorted(requested.intersection(DIRECTORY_SECTIONS)) or (["domain", "forest"] if requested else []),
+            "sections": (sorted(directory_sections) or ["domain", "forest"]) if requested else [],
             "delegation_bases": profile.delegation_bases, "resource_shares": profile.resource_shares,
             "scope_dn": profile.scope_dn,
         }))
@@ -274,4 +279,7 @@ def discover(settings: Settings, profile: Profile) -> Snapshot:
                 snapshot.sections[subject] = Observation(
                     evidence=evidence(snapshot, profile.endpoint.host, snapshot.collected_at, subject, section)
                 )
+    if windows_controls:
+        from .windows_controls import collect
+        collect(settings, profile, snapshot, windows_controls)
     return snapshot

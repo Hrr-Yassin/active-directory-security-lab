@@ -163,6 +163,30 @@ def test_model_consent_source_and_draft_adoption(running, monkeypatch):
         assert summary == {"attempts": 1, "tokens": 275, "cost_micros": 0, "estimated_attempts": 0}
 
 
+def test_publish_requires_cross_document_conflict_resolution(running):
+    app, _ = running
+    with session(app, "operator") as operator:
+        allow = upload(operator, name="access.txt", body=b"Finance staff must have read access to the Forecast share.").json()
+        deny = upload(operator, name="policy.txt", body=b"Finance staff must not have read access to the Forecast share.").json()
+        left, right = [row["requirements"][0]["requirement_id"] for row in (allow, deny)]
+        payload = {"name": "Finance review", "profile": "directory", "requirement_ids": [left]}
+        assert operator.post(PROJECT + "/desired", json=payload).status_code == 422
+        for identifier in (left, right):
+            assert operator.post(PROJECT + f"/requirements/{identifier}/review", json={
+                "decision": "approve", "owner": "Control Owner", "scope": "Forecast",
+                "note": "Record exact business scope for review.",
+            }).status_code == 200
+        assert operator.post(PROJECT + "/desired", json=payload).status_code == 422
+        path = PROJECT + "/requirements/knowledge"
+        assert set(next(iter(operator.get(path).json()["conflicts"].values()))) == {left, right}
+        assert operator.post(path, json={
+            "source_id": left, "target_id": right, "relation": "supersedes", "reason": "Control owner approved the exception.",
+        }).status_code == 201
+        result = operator.post(PROJECT + "/desired", json=payload)
+        assert result.status_code == 201
+        assert result.json()["requirements"][0]["trace"]["source"]["document_sha256"] == allow["document"]["sha256"]
+
+
 def test_integration_is_scoped_sanitized_and_has_no_write_capability(running):
     app, _ = running
     with app.state.store.db(write=True) as conn:

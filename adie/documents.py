@@ -14,9 +14,13 @@ from pydantic import Field, TypeAdapter, ValidationError
 from pypdf import PdfReader
 
 from .models import (
-    Contract, DesignIntent, DesiredItem, Intent, Key, MembershipIntent, ObjectIntent, ObjectRef, new_id, utcnow,
+    BusinessIntent, Contract, DesignIntent, DesiredItem, Intent, Key, MembershipIntent, ObjectIntent, ObjectRef,
+    RequirementTrace, SourceSpan, WindowsIntent, new_id, utcnow,
 )
 from .planning import contradictions
+from .prose import (
+    clause_spans, interpret, interpret_matrix, language_of, matrix_columns, owner_declaration,
+)
 
 MAX_UPLOAD = 5 * 1024 * 1024
 MAX_TEXT = 240_000
@@ -31,6 +35,7 @@ ACTION = re.compile(r"^(OU|GROUP|USER|DISABLE)\s+([A-Za-z0-9_/-]+?)(?:\s*:\s*(.*
 MEMBERSHIP = re.compile(r"^(ADD|REMOVE)\s+(USER|GROUP)\s+([A-Za-z0-9_/-]+)\s+(?:TO|FROM)\s+([A-Za-z0-9_/-]+)$", re.I)
 DESIGN = re.compile(r"^DESIGN\s+([a-z_]+)\s+([^:]+):\s*(.+)$", re.I)
 ASSERTION = re.compile(r"^(ASSERT|GATE)\s+([a-z0-9_.-]+)/([a-z0-9_.-]+)\s+(eq|ge|le)\s+(.+)$", re.I)
+WINDOWS = re.compile(r"^WINDOWS\s+([a-z0-9_.-]+)\s+(true|false|null|[01]|2)$", re.I)
 SECRET_PATTERN = re.compile(
     r"(?i)-----BEGIN [^-]*PRIVATE KEY-----|\b(?:password|passphrase|secret|api[_ -]?key|token)"
     r"\s*[:=]\s*\S+|\b(?:bearer|basic)\s+[A-Za-z0-9_+/=.-]{12,}"
@@ -55,6 +60,13 @@ class Document(Contract):
     origin: Literal["uploaded", "synthetic_demo"] = "uploaded"
 
 
+class InterpretationProposal(Contract):
+    origin: Literal["directive", "deterministic", "model"]
+    intent: Intent
+    meaning: BusinessIntent | None = None
+    model_suggestion_id: str | None = None
+
+
 class Requirement(Contract):
     requirement_id: Key
     document_id: str
@@ -69,6 +81,9 @@ class Requirement(Contract):
     dependencies: list[str] = Field(default_factory=list)
     review_note: str | None = None
     reviewer: str | None = None
+    source: SourceSpan | None = None
+    supporting_sources: list[SourceSpan] = Field(default_factory=list)
+    interpretation: InterpretationProposal | None = None
 
 
 class Review(Contract):
@@ -149,8 +164,24 @@ def ooxml_rows(data: bytes, suffix: str):
             raise ValueError("Document exceeds the archive expansion limit")
         if suffix == ".docx":
             root = bounded_xml(archive, "word/document.xml")
-            for index, paragraph in enumerate(root.iter(NS_WORD + "p"), 1):
-                yield f"paragraph {index}", "".join(n.text or "" for n in paragraph.iter(NS_WORD + "t")), None
+            body = root.find(NS_WORD + "body")
+            if body is None:
+                raise ValueError("The document has no body")
+            paragraph_number = table_number = 0
+            for element in body:
+                if element.tag == NS_WORD + "tbl":
+                    table_number += 1
+                    for number, row in enumerate(element.findall(NS_WORD + "tr"), 1):
+                        cells = [
+                            " ".join("".join(n.text or "" for n in paragraph.iter(NS_WORD + "t"))
+                                     for paragraph in cell.iter(NS_WORD + "p"))
+                            for cell in row.findall(NS_WORD + "tc")
+                        ]
+                        yield f"table {table_number}, row {number}", " | ".join(cells), cells
+                    continue
+                for paragraph in element.iter(NS_WORD + "p"):
+                    paragraph_number += 1
+                    yield f"paragraph {paragraph_number}", "".join(n.text or "" for n in paragraph.iter(NS_WORD + "t")), None
             return
 
         shared = []
@@ -288,26 +319,9 @@ def directive(text: str) -> Intent | None:
             return None
         return AssertionIntent(section=section, attribute=attribute, operator=operator.lower(), expected=scalar,
                                deployment_gate=mode.casefold() == "gate")
+    if match := WINDOWS.fullmatch(text):
+        return WindowsIntent(control=match[1], desired=strict_json(match[2].lower()))
     return None
-
-
-KEYWORDS = (
-    ("delegation", ("delegate", "delegation", "help desk", "helpdesk")),
-    ("authentication", ("mfa", "password", "kerberos", "authentication")),
-    ("resource", ("share", "resource", "access", "permission")),
-    ("gpo", ("group policy", "workstation", "gpo")),
-    ("audit", ("audit", "logging", "retention")),
-    ("department", ("department", "division", "organizational structure")),
-    ("role", ("role", "employee", "onboarding", "offboarding")),
-    ("naming", ("naming", "account names")),
-    ("site", ("network", "subnet", "site")),
-    ("service_identity", ("service identity", "service accounts", "gmsa")),
-    ("security", ("baseline", "firewall", "security", "antivirus")),
-    ("forest", ("forest",)),
-    ("domain", ("domain",)),
-    ("computer", ("computers", "endpoints")),
-    ("constraint", ("constraint", "pilot", "availability")),
-)
 
 
 def dependencies(intent: Intent | None) -> list[str]:
@@ -318,57 +332,112 @@ def dependencies(intent: Intent | None) -> list[str]:
     return []
 
 
+def unresolved_questions(intent: Intent | None, owner: str | None, *, sensitive=False) -> list[str]:
+    if sensitive:
+        return ["Remove potential credential material and resubmit the requirement."]
+    questions = []
+    if not owner:
+        questions.append("Who owns this requirement and can approve the business scope?")
+    if isinstance(intent, BusinessIntent):
+        questions.append("Confirm the implementation scope, exact configuration targets and acceptance evidence.")
+        if intent.modality != "mandatory":
+            questions.append("Confirm when this requirement applies and how the conditions or exceptions will be enforced.")
+    if isinstance(intent, WindowsIntent):
+        questions.append("Verify the enrolled Windows target, business scope and independent acceptance evidence.")
+    if intent is None:
+        questions.append("What typed architecture or directory operation expresses this requirement?")
+    if isinstance(intent, MembershipIntent) or isinstance(intent, ObjectIntent) and intent.disabled:
+        questions.append("Confirm the scoped pilot and access impact before deployment.")
+    return questions
+
+
+def directive_candidate(document: Document, segment: Segment, match: re.Match, number: int, used: set[str]) -> Requirement:
+    base = f"{document.id[:8]}-{match[1][:56]}"
+    item_id = f"{base}-{number}" if base in used else base
+    while item_id in used:
+        item_id += "-"
+    used.add(item_id)
+    sensitive = bool(SECRET_PATTERN.search(segment.text))
+    intent = owner = None
+    questions = []
+    if item_id != base:
+        questions.append("This document repeats a requirement identifier. Confirm which statement should apply.")
+    if not sensitive:
+        owner = match[2].strip()[:120] or None
+        try:
+            intent = directive(match[3])
+        except ValidationError:
+            questions.append("Provide a supported scope-relative target and valid parameters.")
+    questions.extend(unresolved_questions(intent, owner, sensitive=sensitive))
+    return Requirement(
+        requirement_id=item_id, document_id=document.id, source_ref=segment.reference,
+        original="[Potential credential material redacted]" if sensitive else segment.text,
+        source=None if sensitive else SourceSpan(
+            document_sha256=document.sha256, reference=segment.reference, start=0, end=len(segment.text),
+            language=language_of(match[3]),
+        ),
+        owner=owner, scope="managed-OU" if isinstance(intent, (ObjectIntent, MembershipIntent)) else None,
+        intent=intent, state="NEEDS_CLARIFICATION" if questions else "PROPOSED",
+        priority="high" if isinstance(intent, MembershipIntent) else "medium",
+        questions=questions, dependencies=dependencies(intent),
+        interpretation=InterpretationProposal(origin="directive", intent=intent) if intent else None,
+    )
+
+
 def extract(document: Document) -> list[Requirement]:
     candidates = []
     used_ids = set()
+    owner = None
+    matrix = None
+    prior_resource = None
     for number, segment in enumerate(document.segments, 1):
         line = segment.text.removeprefix("- ").strip()
-        match = DIRECTIVE.fullmatch(line)
-        natural = re.search(r"\b(must|shall|should|required|will)\b", line, flags=re.I)
-        if not match and not natural:
+        if match := DIRECTIVE.fullmatch(line):
+            candidates.append(directive_candidate(document, segment, match, number, used_ids))
+        elif SECRET_PATTERN.search(line):
             continue
-        owner = None
-        intent = None
-        questions = []
-        source_id = match[1] if match else f"observed-{number}"
-        base_id = f"{document.id[:8]}-{source_id[:56]}"
-        item_id = base_id if base_id not in used_ids else f"{base_id}-{number}"
-        if item_id != base_id:
-            questions.append("This document repeats a requirement identifier. Confirm which statement should apply.")
-        used_ids.add(item_id)
-        sensitive = bool(SECRET_PATTERN.search(line))
-        if sensitive:
-            questions.append("Remove potential credential material and resubmit the requirement.")
-        elif match:
-            owner = match[2].strip()[:120] or None
-            try:
-                intent = directive(match[3])
-            except ValidationError:
-                questions.append("Provide a supported scope-relative target and valid parameters.")
+        elif explicit_owner := owner_declaration(line):
+            owner = explicit_owner
         else:
-            lower = line.lower()
-            category = next((item for item, terms in KEYWORDS if any(term in lower for term in terms)), None)
-            if category:
-                intent = DesignIntent(category=category, subject=f"{category.replace('_', ' ').title()} requirement",
-                                      specification=line[:MAX_CELL])
-            questions.append("Confirm the exact directory object, business scope and acceptance evidence.")
-        if not owner and not sensitive:
-            questions.append("Who owns this requirement and can approve the business scope?")
-        if not intent and not sensitive:
-            questions.append("What typed architecture or directory operation expresses this requirement?")
-        if isinstance(intent, (MembershipIntent, ObjectIntent)) and (
-            isinstance(intent, MembershipIntent) or intent.disabled
-        ):
-            questions.append("Confirm the scoped pilot and access impact before deployment.")
-        candidates.append(Requirement(
-            requirement_id=item_id, document_id=document.id, source_ref=segment.reference,
-            original="[Potential credential material redacted]" if sensitive else segment.text,
-            owner=owner, scope="managed-OU" if isinstance(intent, (ObjectIntent, MembershipIntent)) else None,
-            intent=intent, state="NEEDS_CLARIFICATION" if questions else "PROPOSED",
-            priority="high" if isinstance(intent, MembershipIntent) else "medium",
-            questions=questions, dependencies=dependencies(intent),
-        ))
-        if len(candidates) == 300:
+            matrix_id = segment.reference.split("!")[0].split(", row")[0] if "!" in segment.reference or ", row" in segment.reference else "csv"
+            if segment.cells and (columns := matrix_columns(segment.cells)):
+                matrix = (matrix_id, columns, language_of(line))
+                continue
+            if segment.cells and matrix and matrix[0] == matrix_id:
+                drafts = [interpret_matrix(segment.text, segment.cells, matrix[1], matrix[2])]
+            else:
+                matrix = None
+                offset = segment.text.index(line) if line else 0
+                if prior_resource and number > prior_resource[2] + 2:
+                    prior_resource = None
+                drafts = []
+                for text, start, end in clause_spans(line):
+                    drafts.append((text, offset + start, offset + end))
+            for index, draft in enumerate(drafts, 1):
+                if len(candidates) >= 300:
+                    break
+                if isinstance(draft, tuple):
+                    draft = interpret(*draft, owner, prior_resource[0] if prior_resource else None)
+                if not draft:
+                    continue
+                source = SourceSpan(
+                    document_sha256=document.sha256, reference=segment.reference, start=draft.start,
+                    end=draft.end, language=draft.language,
+                )
+                context = [prior_resource[1]] if draft.contextual and prior_resource else []
+                if draft.business.resource and not draft.contextual:
+                    prior_resource = (draft.business.resource, source, number)
+                questions = unresolved_questions(draft.intent, draft.owner)
+                candidates.append(Requirement(
+                    requirement_id=f"{document.id[:8]}-prose-{number}-{index}-{source.start}", document_id=document.id,
+                    source_ref=segment.reference, original=draft.original, owner=draft.owner, scope=draft.scope,
+                    intent=draft.intent, source=source, supporting_sources=context,
+                    interpretation=InterpretationProposal(origin="deterministic", intent=draft.intent, meaning=draft.business),
+                    state="NEEDS_CLARIFICATION" if questions else "PROPOSED", questions=questions,
+                    priority="high" if draft.business.family in {"membership", "delegation", "resource"} else "medium",
+                    dependencies=dependencies(draft.intent),
+                ))
+        if len(candidates) >= 300:
             break
     by_id = {item.requirement_id: item for item in candidates}
     for ids in contradictions(candidates).values():
@@ -406,4 +475,13 @@ def build_items(requirements: list[Requirement]) -> list[DesiredItem]:
         raise ValueError("Desired state requires reviewed and approved requirements")
     if contradictions(requirements):
         raise ValueError("Resolve conflicting requirements before creating a desired state")
-    return [DesiredItem(requirement_id=item.requirement_id, intent=item.intent) for item in requirements]
+    return [
+        DesiredItem(
+            requirement_id=item.requirement_id, intent=item.intent,
+            trace=RequirementTrace(
+                document_id=item.document_id, source=item.source, supporting_sources=item.supporting_sources,
+                owner=item.owner, scope=item.scope, reviewer=item.reviewer,
+            ) if item.source and item.owner and item.scope and item.reviewer else None,
+        )
+        for item in requirements
+    ]

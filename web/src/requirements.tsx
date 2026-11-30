@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ClipboardList, Code2, FileText, Layers3, Search, UploadCloud } from 'lucide-react'
-import type { Desired, DesiredChange, DocumentDetail, DocumentRecord, Intent, ModelSuggestion, ProviderStatus, Requirement, Workspace } from './api'
+import type { Desired, DesiredChange, DocumentDetail, DocumentRecord, Intent, ModelSuggestion, ProviderStatus, Requirement, RequirementKnowledge, Workspace } from './api'
 import { date, display, human, json, projectPath, request } from './api'
 import { Badge, Callout, Empty, Modal, Panel, problem, Wait } from './ui'
 import type { Notify } from './ui'
@@ -10,8 +10,11 @@ export function intentLabel(intent: Intent | null) {
   if (intent.type === 'membership') return `${intent.require_existing ? 'Retain' : intent.present ? 'Grant' : 'Revoke'} · ${intent.member.path} → ${intent.group.path}`
   if (intent.type === 'object') return `${intent.disabled ? (intent.require_existing ? 'Deactivate' : 'Stage disabled') : human(intent.target.kind)} · ${intent.target.path}`
   if (intent.type === 'assertion') return `${intent.deployment_gate ? 'Gate' : 'Assert'} · ${intent.section}/${intent.attribute} ${intent.operator} ${display(intent.expected)}`
+  if (intent.type === 'business') return `${human(intent.family)} · ${intent.subject}`
   return `${human(intent.category)} · ${intent.subject}`
 }
+
+const languages = { en: 'English', fr: 'French', mixed: 'Mixed language', und: 'Language undetermined' }
 
 export function Documents({ project, purpose, refresh, notify, capable }: {
   project: string; purpose: 'requirements' | 'lifecycle'; refresh: () => void; notify: Notify; capable: (action: string) => boolean
@@ -97,10 +100,12 @@ export function Documents({ project, purpose, refresh, notify, capable }: {
       {!visible.length ? <Empty title="No requirements in this view" detail="Review the document or choose another status." /> : <div className="table-scroll"><table>
         <thead><tr><th>Proposed intent</th><th>Source</th><th>Owner</th><th>Review state</th><th /></tr></thead><tbody>
         {visible.map(req => <tr key={req.requirement_id}><td><strong>{intentLabel(req.intent)}</strong><small>{req.requirement_id}</small></td>
-          <td>{req.source_ref}</td><td>{req.owner || 'Unassigned'}</td><td><Badge value={req.state} /></td>
+          <td>{req.source_ref}{req.source && <small>{languages[req.source.language]}</small>}</td><td>{req.owner || 'Unassigned'}</td><td><Badge value={req.state} /></td>
           <td><button className="text-button" aria-label={`Review ${req.requirement_id}`} onClick={() => setReview(req)}>{capable('review') ? 'Review' : 'Inspect'}</button></td></tr>)}
       </tbody></table></div>}
     </Panel>}
+    {!lifecycle && detail && <Knowledge key={`${project}/${detail.document.id}/${ready}/${questions}/${requirements.length}`}
+      project={project} canPublish={capable('publish')} notify={notify} />}
     {!lifecycle && detail && provider?.configured && capable('review') && <ModelReview
       key={detail.document.id} detail={detail} provider={provider} project={project} notify={notify}
       refresh={() => read(detail.document.id)} />}
@@ -109,6 +114,62 @@ export function Documents({ project, purpose, refresh, notify, capable }: {
       await read(selected); refresh(); setReview(null); notify('Requirement review saved', 'success')
     }} />}
   </div>
+}
+
+function Knowledge({ project, canPublish, notify }: { project: string; canPublish: boolean; notify: Notify }) {
+  const [data, setData] = useState<RequirementKnowledge | null>(null)
+  const [error, setError] = useState('')
+  const [source, setSource] = useState('')
+  const [target, setTarget] = useState('')
+  const [relation, setRelation] = useState('supersedes')
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const path = projectPath(project, '/requirements/knowledge')
+  const load = () => request<RequirementKnowledge>(path).then(setData)
+  useEffect(() => { void load().catch(cause => setError(problem(cause))) }, [project])
+  async function record() {
+    setBusy(true); setError('')
+    try {
+      await request(path, json('POST', { source_id: source, target_id: target, relation, reason }))
+      await load(); setReason(''); notify('Requirement relationship recorded', 'success')
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  return <Panel title="Requirement relationships" caption="Current document versions and reviewed decisions">
+    <div className="panel-body stack compact">
+      {error && <Callout tone="danger">{error}</Callout>}
+      {!data && !error && <Wait />}
+      {data && <>
+        {Object.entries(data.conflicts).length ? Object.entries(data.conflicts).map(([subject, ids]) =>
+          <Callout key={subject} tone="warning"><strong>{subject}</strong>{ids.map(id => {
+            const item = data.requirements.find(row => row.requirement_id === id)
+            return <p key={id}>{item?.source_ref} · {item?.original}</p>
+          })}</Callout>) : <span>No open contradictions in current requirements.</span>}
+        {data.links.length > 0 && <div className="mini-list">{data.links.map(link =>
+          <p key={link.id ?? `${link.source_id}/${link.target_id}/${link.relation}`}><strong>{human(link.relation)}</strong>
+            {' · '}{link.source_id} → {link.target_id}{link.reason && <> · {link.reason}</>}</p>)}</div>}
+        {canPublish && data.requirements.length > 1 && <details><summary>Record a relationship or decision</summary>
+          <div className="stack compact">
+            <div className="columns">
+              <label>Source requirement<select value={source} onChange={event => setSource(event.target.value)}><option value="">Select requirement</option>
+                {data.requirements.map(item => <option key={item.requirement_id} value={item.requirement_id}>{item.original.slice(0, 95)}</option>)}
+              </select></label>
+              <label>Related requirement<select value={target} onChange={event => setTarget(event.target.value)}><option value="">Select requirement</option>
+                {data.requirements.map(item => <option key={item.requirement_id} value={item.requirement_id}>{item.original.slice(0, 95)}</option>)}
+              </select></label>
+            </div>
+            <label>Relationship<select value={relation} onChange={event => setRelation(event.target.value)}>
+              <option value="supersedes">Supersedes</option><option value="exception_to">Exception to</option>
+              <option value="depends_on">Depends on</option><option value="references">References</option>
+            </select></label>
+            <label>Decision evidence<textarea value={reason} rows={2} onChange={event => setReason(event.target.value)} /></label>
+            <button className="secondary" disabled={busy || !source || !target || source === target || reason.trim().length < 8}
+              onClick={() => void record()}>Record decision</button>
+          </div>
+        </details>}
+      </>}
+    </div>
+  </Panel>
 }
 
 function ModelReview({ detail, provider, project, notify, refresh }: {
@@ -191,7 +252,11 @@ function ReviewDialog({ requirement, canReview, close, save }: { requirement: Re
   return <Modal title="Requirement review" close={close}>
     <div className="stack compact">
       <div className="split-toolbar"><span className="mono">{requirement.requirement_id}</span><Badge value={requirement.state} /></div>
-      <blockquote><small>{requirement.source_ref}</small><p>{requirement.original}</p></blockquote>
+      <blockquote><small>{requirement.source_ref}{requirement.source && ` · ${languages[requirement.source.language]}`}</small><p>{requirement.original}</p></blockquote>
+      {requirement.supporting_sources?.length ? <small>Supporting evidence · {requirement.supporting_sources.map(span => span.reference).join(', ')}</small> : null}
+      {requirement.interpretation && <details><summary>Original {requirement.interpretation.origin} interpretation</summary>
+        <pre className="code-preview">{JSON.stringify(requirement.interpretation.meaning ?? requirement.interpretation.intent, null, 2)}</pre>
+      </details>}
       {requirement.questions.map(question => <Callout key={question} tone="warning">{question}</Callout>)}
       {canReview && requirement.state !== 'REJECTED' && <>
         <div className="columns"><label>Business owner<input value={owner} onChange={e => setOwner(e.target.value)} /></label>
