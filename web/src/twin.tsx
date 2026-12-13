@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import cytoscape from 'cytoscape'
 import type { Core, ElementDefinition } from 'cytoscape'
 import { Crosshair, GitBranch, Layers3, Minus, Plus, Search } from 'lucide-react'
-import type { AccessDecision, Edge, GraphContext, Snapshot, SnapshotSummary } from './api'
-import { date, human, projectPath, request } from './api'
+import type { AccessDecision, Edge, GraphContext, MembershipSimulation, Snapshot, SnapshotSummary } from './api'
+import { date, human, json, projectPath, request } from './api'
 import { Badge, Callout, Empty, EvidenceLink, Panel, PropertyTable, problem } from './ui'
 import type { ShowEvidence } from './ui'
 
@@ -41,9 +41,9 @@ function linked(snapshot: Snapshot, start: string, direction: 'from' | 'to') {
 
 const edgeKey = (edge: Pick<Edge, 'source_id' | 'target_id'>) => JSON.stringify([edge.source_id, edge.target_id])
 
-export default function Twin({ snapshot, history, desiredId, onSnapshot, project, show, dark }: {
+export default function Twin({ snapshot, history, desiredId, onSnapshot, project, show, dark, canSimulate }: {
   snapshot: Snapshot; history: SnapshotSummary[]; desiredId?: string; onSnapshot: (value: string) => void;
-  project: string; show: ShowEvidence; dark: boolean;
+  project: string; show: ShowEvidence; dark: boolean; canSimulate: boolean;
 }) {
   const target = useRef<HTMLDivElement>(null)
   const graph = useRef<Core | null>(null)
@@ -174,7 +174,16 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
         <div className="panel-body"><Empty title="Select a node or relationship" detail="Inspect directory evidence and expand nested group membership." />
           <Callout>Membership paths reflect observed directory data. Effective access requires resource-side verification.</Callout></div>}
     </Panel>
-  </div>{mode === 'access' && data && <>
+  </div>{mode === 'membership' && <>
+    {!!data?.prohibited_memberships.length && <Panel title="Memberships prohibited by approved requirements">
+      <div className="panel-body mini-list">{data.prohibited_memberships.map(finding => <div key={finding.requirement_id}>
+        <strong>{finding.path.map(id => lookup.get(id)?.name ?? id).join(' → ')}</strong>
+        <p>{finding.requirement_id}</p>
+        {finding.evidence_ids.map(id => <EvidenceLink key={id} id={id} show={show} />)}
+      </div>)}</div>
+    </Panel>}
+    <MembershipWhatIf key={snapshot.id} snapshot={snapshot} project={project} selected={edge} show={show} canSimulate={canSimulate} />
+  </>}{mode === 'access' && data && <>
     {data.acl_resolution.unresolved.length > 0 && <Panel title="Unresolved permission entries">
       <div className="table-scroll"><table><thead><tr><th>Target</th><th>Entry</th><th>Reason</th><th>Evidence</th></tr></thead>
         <tbody>{data.acl_resolution.unresolved.map((item, index) => <tr key={index}><td>{item.target}</td>
@@ -183,6 +192,80 @@ export default function Twin({ snapshot, history, desiredId, onSnapshot, project
       </table></div></Panel>}
     <AccessInspector key={snapshot.id} snapshot={snapshot} project={project} show={show} />
   </>}</div>
+}
+
+function MembershipWhatIf({ snapshot, project, selected, show, canSimulate }: {
+  snapshot: Snapshot; project: string; selected: Edge | null; show: ShowEvidence; canSimulate: boolean;
+}) {
+  const [history, setHistory] = useState<MembershipSimulation[]>([])
+  const [active, setActive] = useState('')
+  const [choice, setChoice] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const path = projectPath(project, `/snapshots/${snapshot.id}/simulations`)
+  useEffect(() => {
+    let mounted = true
+    void request<MembershipSimulation[]>(path).then(rows => { if (mounted) setHistory(rows) })
+      .catch(cause => { if (mounted) setError(problem(cause)) })
+    return () => { mounted = false }
+  }, [path])
+  const labels = useMemo(() => new Map(snapshot.entities.map(entity => [entity.id, entity.name])), [snapshot])
+  const choices = useMemo(() => {
+    const observed = new Map(snapshot.entities.filter(entity => ['OBSERVED', 'VERIFIED'].includes(entity.evidence.visibility))
+      .map(entity => [entity.id, entity.kind]))
+    const legacy = snapshot.sections.membership?.evidence.method === 'Get-ADGroupMember / primaryGroupID'
+    const primary = new Set(legacy ? snapshot.relationships.filter(edge =>
+      edge.kind === 'member_of' && edge.attributes.primary === true).map(edgeKey) : [])
+    return snapshot.relationships.filter(edge => edge.kind === 'member_of' && edge.attributes.primary !== true &&
+      !primary.has(edgeKey(edge)) &&
+      ['user', 'group', 'computer'].includes(observed.get(edge.source_id) ?? '') && observed.get(edge.target_id) === 'group')
+  }, [snapshot])
+  const name = (id: string) => labels.get(id) ?? id
+  async function run(edge: Edge) {
+    setError(''); setBusy(true)
+    try {
+      const result = await request<MembershipSimulation>(path, json('POST', { member_id: edge.source_id, group_id: edge.target_id }))
+      setHistory(rows => [result, ...rows.filter(row => row.id !== result.id)])
+      setActive(result.id)
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  const result = history.find(row => row.id === active)
+  const edge = choices.find(item => edgeKey(item) === (choice || (selected?.kind === 'member_of' ? edgeKey(selected) : '')))
+  return <Panel title="Membership removal simulation" caption={`Isolated projection from snapshot v${snapshot.version}`}>
+    <div className="panel-body stack compact">
+      {canSimulate && <div className="inline-actions">
+        <label>Direct membership<select value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
+          <option value="">{!choice && edge ? `${name(edge.source_id)} → ${name(edge.target_id)} (selected in graph)` : 'Select a membership'}</option>
+          {choices.map(item => <option key={edgeKey(item)} value={edgeKey(item)}>{name(item.source_id)} → {name(item.target_id)}</option>)}
+        </select></label>
+        <button className="secondary" disabled={busy || !edge} onClick={() => { if (edge) void run(edge) }}>
+          Simulate removal
+        </button>
+      </div>}
+      <label>Saved simulations<select value={active} onChange={event => setActive(event.target.value)}>
+        <option value="">Select a simulation</option>
+        {history.map(row => <option key={row.id} value={row.id}>
+          v{row.version} · {name(row.change.member_id)} → {name(row.change.group_id)}
+        </option>)}
+      </select></label>
+      {error && <Callout tone="danger">{error}</Callout>}
+      {result && <>
+        <PropertyTable values={{ simulated_rollback: result.rollback_verified ? 'Verified' : 'Failed',
+          prohibited_memberships_before: result.policy_violations_before.length,
+          prohibited_memberships_after: result.policy_violations_after.length,
+          access_pairs_not_evaluated: result.access_pairs_not_evaluated }} />
+        {result.evidence_ids.map(id => <EvidenceLink key={id} id={id} show={show} />)}
+        {!!result.access.length && <div className="table-scroll"><table>
+          <thead><tr><th>Principal</th><th>Resource</th><th>Before</th><th>After</th><th>Evidence</th></tr></thead>
+          <tbody>{result.access.map(row => <tr key={JSON.stringify([row.principal_id, row.resource_id])}>
+            <td>{name(row.principal_id)}</td><td>{name(row.resource_id)}</td><td>{human(row.before)}</td><td>{human(row.after)}</td>
+            <td>{row.evidence_ids.map(id => <EvidenceLink key={id} id={id} show={show} />)}</td>
+          </tr>)}</tbody>
+        </table></div>}
+      </>}
+    </div>
+  </Panel>
 }
 
 function AccessInspector({ snapshot, project, show }: { snapshot: Snapshot; project: string; show: ShowEvidence }) {

@@ -12,7 +12,7 @@ from adie.greenfield import GreenfieldDesign, design_plan
 from adie.inference import Candidate, InferenceError, candidate_data, typed_schema
 from adie.integrations import map_aria_findings
 from adie.ldap_directory import DirectoryError
-from adie.models import Approval, DesiredState, ObjectRef, Relationship, WindowsControl, WindowsState, utcnow
+from adie.models import Approval, DesiredState, ObjectRef, Relationship, Visibility, WindowsControl, WindowsState, utcnow
 from adie.planning import compare, compile_plan, simulate
 from adie.recovery import backup, restore
 from adie.settings import Profile, Settings
@@ -119,6 +119,21 @@ def test_nested_access_result_evaluates_windows_share_and_ntfs(topology):
     assert acl_graph(snapshot)["acl_resolution"]["resolved"] == 2
     assert calculate(snapshot, person.id, resource.id, "list")["status"] == "CALCULATED_ALLOW"
     assert calculate(snapshot, person.id, resource.id, "create")["status"] == "CALCULATED_DENY"
+    missing_target = entity(ObjectRef(kind="group", path="ExternalMembers"), "gap",
+                            {"category": "Security"}, "S-1-5-21-12-23-34-1400")
+    ancestor = entity(ObjectRef(kind="group", path="ExternalAncestor"), "ancestor",
+                      {"category": "Security"}, "S-1-5-21-12-23-34-1401")
+    membership = snapshot.sections["membership"]
+    membership.evidence.visibility = Visibility.PARTIALLY_OBSERVED
+    snapshot.relationships.append(Relationship(
+        source_id=missing_target.id, target_id=ancestor.id, kind="member_of", evidence_id=membership.evidence.id,
+    ))
+    assert calculate(snapshot, person.id, resource.id, "list")["status"] == "UNKNOWN"
+    membership.values["unresolved_member_group_ids"] = [missing_target.id]
+    assert calculate(snapshot, person.id, resource.id, "list")["status"] == "CALCULATED_ALLOW"
+    resource.attributes["ntfs_acl"].insert(0, {"sid": ancestor.sid, "access": "Deny", "rights_mask": 1})
+    assert calculate(snapshot, person.id, resource.id, "list")["status"] == "UNKNOWN"
+    resource.attributes["ntfs_acl"].pop(0)
     resource.attributes["ntfs_acl"].insert(0, {"sid": person.sid, "access": "Deny", "rights_mask": 1})
     assert calculate(snapshot, person.id, resource.id, "list")["status"] == "CALCULATED_DENY"
     resource.attributes["ntfs_acl"][0] = {"trustee": "OtherOrg\\Outside", "access": "Deny", "rights_mask": 1}

@@ -120,11 +120,12 @@ def _membership(scope: Scope, intent: MembershipIntent) -> tuple[bool | None, li
         if scope.type_complete(intent.member.kind) and scope.type_complete("group"):
             return False, evidence
         return None, evidence
-    for edge in scope.snapshot.relationships:
-        if edge.kind == "member_of" and edge.source_id == member.id and edge.target_id == group.id:
-            if edge.attributes.get("primary") and not intent.present:
-                return None, evidence
-            return True, evidence
+    matches = [edge for edge in scope.snapshot.relationships
+               if edge.kind == "member_of" and edge.source_id == member.id and edge.target_id == group.id]
+    if matches:
+        if not intent.present and any(edge.attributes.get("primary") for edge in matches):
+            return None, evidence
+        return True, evidence
     if membership and membership.evidence.visibility.usable:
         return False, evidence
     # A partial global graph can still contain a complete direct membership read
@@ -236,6 +237,8 @@ def compare_desired_states(before: DesiredState, after: DesiredState) -> list[di
 def compare_snapshots(before: Snapshot, after: Snapshot) -> list[dict]:
     if before.profile != after.profile or before.mode != after.mode or before.domain != after.domain:
         raise ValueError("Snapshots must describe the same profile, domain, and collection mode")
+    if (before.native_transport or "psrp") != (after.native_transport or "psrp"):
+        raise ValueError("Snapshots must use the same directory discovery transport")
     old = {item.id: item for item in before.entities}
     new = {item.id: item for item in after.entities}
 
@@ -272,6 +275,11 @@ def compare_snapshots(before: Snapshot, after: Snapshot) -> list[dict]:
             if kind == "member_of" and not edge.attributes.get("primary") and (fact := other.sections.get(section)):
                 group_absent = complete(other, "group") and edge.target_id not in (new if left else old)
                 covered |= group_absent or edge.target_id in fact.values.get("direct_observed_groups", [])
+                source_fact = (before if left else after).sections.get(section)
+                if source_fact and source_fact.evidence.method == "Get-ADGroupMember / primaryGroupID":
+                    primary = (edge.source_id, edge.target_id, canonical({"primary": True}))
+                    if primary in (old_edges if left else new_edges):
+                        covered = False
             state = ("RELATIONSHIP_REMOVED" if left else "RELATIONSHIP_ADDED") if same_scope and covered else "VISIBILITY_CHANGED"
             results.append({"change": state, "object": edge.source_id, "target": edge.target_id,
                             "fields": [kind], "evidence": [edge.evidence_id]})

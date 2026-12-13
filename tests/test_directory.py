@@ -170,8 +170,10 @@ def test_apply_rollback_and_stale_precondition(sealed):
     assert apply(directory, plan, approval, "repeat", receipts.append, lambda op: True) == (
         "DENIED", "LIVE_PRECONDITION_CHANGED")
     inverse = approval.model_copy(update={"action": "rollback"})
-    assert rollback(directory, plan, inverse, receipts, "rollback", lambda r: None, lambda op: True)[0] == "ROLLED_BACK"
+    restored = []
+    assert rollback(directory, plan, inverse, receipts, "rollback", restored.append, lambda op: True)[0] == "ROLLED_BACK"
     assert directory.read(dn).description == "before"
+    assert restored[0].revision == directory.read(dn).revision == "2"
 
 
 def test_cancel_before_native_write(sealed):
@@ -183,3 +185,87 @@ def test_cancel_before_native_write(sealed):
 def test_scope_relative_path_rejects_absolute_dn():
     with pytest.raises(ValidationError):
         ObjectRef(kind="user", path="CN=External,DC=atelier,DC=example")
+
+
+def test_normalize_bounds_membership_gaps_only_for_known_direct_group_targets():
+    raw = RawInventory.model_validate({
+        "source": "dc.atelier.example", "captured_at": utcnow(), "domain": "atelier.example",
+        "base_dn": "DC=atelier,DC=example",
+        "sections": {kind: {"status": "OBSERVED"} for kind in ("membership", "group")},
+        "entities": [{"section": "group", "id": "known", "name": "Known", "kind": "group"}],
+        "links": [{"source": "outside", "target": "known", "kind": "member_of", "section": "membership",
+                   "attributes": {"primary": False}}],
+    })
+    membership = normalize("directory", raw).sections["membership"]
+    assert membership.evidence.visibility == Visibility.PARTIALLY_OBSERVED
+    assert membership.values["unresolved_member_group_ids"] == ["known"]
+
+    raw.links.append(raw.links[0].model_copy(update={"target": "missing-group"}))
+    membership = normalize("directory", raw).sections["membership"]
+    assert membership.values["unresolved_relationships"] == 2
+    assert "unresolved_member_group_ids" not in membership.values
+
+
+def test_ldap_only_profile_cannot_enroll_mutations_or_other_transports():
+    from pydantic import ValidationError
+
+    from adie.settings import Profile
+
+    endpoint = {"host": "dc.atelier.example", "username": "reader", "credential_ref": "reader"}
+    profile = {"id": "ldap", "label": "Directory reader", "expected_domain": "atelier.example",
+               "approved_endpoints": ["dc.atelier.example"], "ldap_discovery": endpoint}
+    assert Profile.model_validate(profile).endpoint is None
+    with pytest.raises(ValidationError, match="exactly one discovery transport"):
+        Profile.model_validate(profile | {"endpoint": endpoint})
+    with pytest.raises(ValidationError, match="cannot enroll execution"):
+        Profile.model_validate(profile | {"execution": endpoint})
+    with pytest.raises(ValidationError, match="supported by LDAP"):
+        Profile.model_validate(profile | {"sections": ["host.audit"]})
+    with pytest.raises(ValidationError, match="requires user, computer, and group"):
+        Profile.model_validate(profile | {"sections": ["membership"]})
+
+
+def test_ldap_page_limit_and_missing_completion_cookie_are_conservative():
+    from ldap3 import SUBTREE
+
+    from adie.ldap_discovery import PAGE_CONTROL, rows
+
+    class Directory:
+        def __init__(self, supports_paging):
+            self.supports_paging = supports_paging
+            self.page_sizes = []
+
+        def search(self, base, filter_, **options):
+            self.page_sizes.append(options["paged_size"])
+            self.response = [{"type": "searchResEntry"}] * options["paged_size"]
+            self.result = {"result": 0}
+            if self.supports_paging:
+                self.result["controls"] = {PAGE_CONTROL: {"value": {"cookie": b"continue"}}}
+
+    connection = Directory(True)
+    entries, status = rows(connection, "DC=atelier,DC=example", SUBTREE, "user", 500)
+    assert len(entries) == 500 and status == Visibility.PARTIALLY_OBSERVED
+    assert connection.page_sizes == [500, 1]
+
+    connection = Directory(False)
+    assert rows(connection, "DC=atelier,DC=example", SUBTREE, "user", 5)[1] == Visibility.PARTIALLY_OBSERVED
+
+
+def test_ldap_discovery_rejects_outside_base_and_wrong_forest_before_identity_search(monkeypatch):
+    from adie.ldap_directory import DirectoryError
+    from adie.ldap_discovery import collect_ldap
+    from adie.settings import Profile
+
+    root = {"defaultNamingContext": [b"DC=required,DC=example"],
+            "rootDomainNamingContext": [b"DC=required,DC=example"]}
+    monkeypatch.setattr("adie.ldap_discovery.read_entry", lambda connection, dn, attributes: root)
+    reader = Profile(id="reader", label="Reader", expected_domain="required.example",
+                     expected_forest="required.example", approved_endpoints=["dc.required.example"],
+                     ldap_discovery={"host": "dc.required.example", "username": "observer",
+                                     "credential_ref": "observer"},
+                     collection_base="OU=Other,DC=outside,DC=example")
+    with pytest.raises(DirectoryError, match="LDAP_COLLECTION_BASE_OUTSIDE_DOMAIN"):
+        collect_ldap(None, reader, {"domain", "forest"})
+    root["rootDomainNamingContext"] = [b"DC=unapproved,DC=example"]
+    with pytest.raises(DirectoryError, match="LDAP_NAMING_CONTEXT_MISMATCH"):
+        collect_ldap(None, reader, {"domain", "forest"})

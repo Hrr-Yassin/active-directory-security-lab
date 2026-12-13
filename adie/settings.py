@@ -14,6 +14,7 @@ from .models import Contract, Key, Sha256, WindowsControl
 
 HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 DN_LABEL = re.compile(r"^(?:OU=[A-Za-z0-9 _-]+,)+(?:DC=[A-Za-z0-9-]+,)*DC=[A-Za-z0-9-]+$", re.I)
+LDAP_DISCOVERY_SECTIONS = frozenset({"domain", "forest", "ou", "user", "computer", "group", "membership", "authentication"})
 
 
 class Endpoint(Contract):
@@ -64,7 +65,8 @@ class LdapEndpoint(Contract):
 class Profile(Contract):
     id: Key
     label: str = Field(min_length=1, max_length=80)
-    endpoint: Endpoint
+    endpoint: Endpoint | None = None
+    ldap_discovery: LdapEndpoint | None = None
     approved_endpoints: list[str] = Field(min_length=1)
     expected_domain: str
     expected_forest: str | None = None
@@ -76,6 +78,7 @@ class Profile(Contract):
     delegation_bases: list[str] = Field(default_factory=list, max_length=12)
     scope_dn: str | None = None
     execution: LdapEndpoint | None = None
+    ldap_verification: LdapEndpoint | None = None
     windows_execution: Endpoint | None = None
     windows_controls: list[WindowsControl] = Field(default_factory=list, max_length=40)
     interval_seconds: int = Field(default=0, ge=0, le=86_400)
@@ -88,12 +91,32 @@ class Profile(Contract):
             raise ValueError("Expected a DNS forest")
         if self.collection_depth not in {"base", "one", "subtree"}:
             raise ValueError("Invalid collection depth")
-        if self.endpoint.host not in self.approved_endpoints:
+        reader = self.ldap_discovery or self.endpoint
+        if reader is None or (self.ldap_discovery and self.endpoint):
+            raise ValueError("Configure exactly one discovery transport")
+        if reader.host not in self.approved_endpoints:
             raise ValueError("Discovery endpoint must be explicitly approved")
+        if self.ldap_discovery:
+            if self.ldap_discovery.address and self.ldap_discovery.address not in self.approved_endpoints:
+                raise ValueError("LDAP discovery address must be explicitly approved")
+            if self.execution or self.windows_execution or self.windows_controls:
+                raise ValueError("LDAP-only discovery profiles cannot enroll execution")
+            if set(self.sections) - LDAP_DISCOVERY_SECTIONS:
+                raise ValueError("LDAP-only discovery sections must be supported by LDAP")
+            if "membership" in self.sections and not {"group", "user", "computer"} <= set(self.sections):
+                raise ValueError("LDAP membership discovery requires user, computer, and group inventory")
         if self.interval_seconds and self.interval_seconds < 60:
             raise ValueError("Scheduled discovery interval must be zero or at least 60 seconds")
         if self.scope_dn and not DN_LABEL.fullmatch(self.scope_dn):
             raise ValueError("Execution root must be an explicitly scoped OU")
+        if self.ldap_verification:
+            reader = self.ldap_verification
+            if reader.host not in self.approved_endpoints or (reader.address and reader.address not in self.approved_endpoints):
+                raise ValueError("LDAP verification requires an approved endpoint")
+            for writer in (self.execution, self.windows_execution):
+                if writer and (reader.credential_ref == writer.credential_ref
+                               or reader.username.casefold() == writer.username.casefold()):
+                    raise ValueError("LDAP verification and execution credentials must be separate")
         if self.execution and (
             not self.scope_dn or self.execution.host not in self.approved_endpoints
             or (self.execution.address and self.execution.address not in self.approved_endpoints)

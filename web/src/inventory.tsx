@@ -50,8 +50,12 @@ export function Explorer({ workspace, snapshot, selectedSnapshot, onSnapshot, sh
       <div className="tab-strip" aria-label="Inventory categories">{FILTERS.map(([key, name]) =>
         <button key={key} className={kind === key ? 'active' : ''} onClick={() => { setKind(key); setSelected(null); setLimit(25) }}>{name}</button>)}</div>
       {kind === 'evidence' ? <div className="table-scroll"><table><thead><tr><th>Evidence section</th><th>Method</th><th>Status</th><th /></tr></thead>
-        <tbody>{Object.entries(snapshot.sections).map(([key, item]) => <tr key={key}><td><strong>{human(key.replaceAll('.', ' '))}</strong></td>
-          <td>{item.evidence.method}</td><td><Badge value={item.evidence.visibility} /></td><td><EvidenceLink id={item.evidence.id} show={show} /></td></tr>)}</tbody></table></div> : <>
+        <tbody>{[...new Set([...(snapshot.expected_sections ?? []), ...Object.keys(snapshot.sections)])].map(key => {
+          const item = snapshot.sections[key]
+          return <tr key={key}><td><strong>{human(key.replaceAll('.', ' '))}</strong></td>
+            <td>{item?.evidence.method ?? 'No observation recorded'}</td><td><Badge value={item?.evidence.visibility ?? 'UNKNOWN'} /></td>
+            <td>{item && <EvidenceLink id={item.evidence.id} show={show} />}</td></tr>
+        })}</tbody></table></div> : <>
         <div className="table-toolbar"><label className="search"><Search size={17} /><input placeholder="Search objects or distinguished names" value={query} onChange={e => { setQuery(e.target.value); setLimit(25) }} /></label>
           <span>{rows.length} objects</span></div>
         {kind === 'controller' && !query && <ControllerTable snapshot={snapshot} />}

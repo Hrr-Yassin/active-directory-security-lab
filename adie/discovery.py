@@ -196,12 +196,16 @@ def normalize(profile: str, raw: RawInventory, mode: Literal["native", "fixture"
         )
 
     unresolved: dict[str, int] = {}
+    unresolved_member_groups: list[str] = []
     seen: set[tuple] = set()
     for link in raw.links:
         left = lookup.get(link.source.casefold())
         right = lookup.get(link.target.casefold())
         if not left or not right:
             unresolved[link.section] = unresolved.get(link.section, 0) + 1
+            if (link.section == "membership" and link.kind == "member_of" and not left and right
+                    and link.attributes.get("primary") is False and aliases[link.target.casefold()].kind == "group"):
+                unresolved_member_groups.append(right)
             continue
         key = (left, right, link.kind, json.dumps(link.attributes, sort_keys=True))
         if key in seen:
@@ -216,6 +220,8 @@ def normalize(profile: str, raw: RawInventory, mode: Literal["native", "fixture"
         fact = snapshot.sections[section]
         fact.values["unresolved_relationships"] = count
         if fact.evidence.visibility.usable:
+            if section == "membership" and count == len(unresolved_member_groups):
+                fact.values["unresolved_member_group_ids"] = sorted(set(unresolved_member_groups))
             fact.evidence.visibility = Visibility.PARTIALLY_OBSERVED
             fact.evidence.note = "One or more referenced objects were outside the observed inventory."
     for entity in snapshot.entities:
@@ -241,6 +247,9 @@ def failure_snapshot(profile: Profile, error: ConnectorError) -> Snapshot:
 
 
 def discover(settings: Settings, profile: Profile) -> Snapshot:
+    if profile.ldap_discovery:
+        from .ldap_discovery import discover_ldap
+        return discover_ldap(settings, profile)
     requested = set(profile.sections)
     enrolled = {f"native.{item.id}": item for item in profile.windows_controls}
     unexpected = requested - set(DIRECTORY_SECTIONS) - {f"host.{name}" for name in ENDPOINT_SECTIONS} - enrolled.keys()
@@ -248,8 +257,17 @@ def discover(settings: Settings, profile: Profile) -> Snapshot:
         raise ValueError("Unknown requested discovery section")
     windows_controls = [control for section, control in enrolled.items() if not requested or section in requested]
     directory_sections = requested.intersection(DIRECTORY_SECTIONS)
+    host_requested = [key for key in ENDPOINT_SECTIONS if not requested or f"host.{key}" in requested]
     if windows_controls:
         directory_sections.update(("domain", "scope"))
+    expected = sorted(
+        (directory_sections if requested else set(DIRECTORY_SECTIONS)) | {"domain", "forest"}
+        | {f"host.{key}" for key in host_requested} | {f"native.{control.id}" for control in windows_controls}
+    )
+    verifier = profile.ldap_verification if "membership" in expected else None
+    if verifier:
+        from .membership_verification import SECTION, verify_memberships
+        expected = sorted([*expected, SECTION])
     try:
         raw = RawInventory.model_validate(invoke(settings, profile.endpoint, "discover", {
             "expected_domain": profile.expected_domain, "expected_forest": profile.expected_forest,
@@ -261,11 +279,14 @@ def discover(settings: Settings, profile: Profile) -> Snapshot:
         }))
         snapshot = normalize(profile.id, raw)
     except ConnectorError as exc:
-        return failure_snapshot(profile, exc)
+        return failure_snapshot(profile, exc).model_copy(update={"expected_sections": expected})
     except (ValueError, KeyError):
-        return failure_snapshot(profile, ConnectorError(Visibility.UNAVAILABLE, "INVALID_INVENTORY"))
+        error = ConnectorError(Visibility.UNAVAILABLE, "INVALID_INVENTORY")
+        return failure_snapshot(profile, error).model_copy(update={"expected_sections": expected})
 
-    host_requested = [key for key in ENDPOINT_SECTIONS if not requested or f"host.{key}" in requested]
+    snapshot.expected_sections = expected
+    if verifier:
+        verify_memberships(snapshot, settings, verifier)
     if host_requested:
         try:
             endpoint = RawEndpoint.model_validate(invoke(settings, profile.endpoint, "endpoint"))

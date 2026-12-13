@@ -26,12 +26,14 @@
 ```mermaid
 flowchart LR
     Docs[Enterprise documents] --> Requirements[Source-linked requirements]
-    Model[Optional model suggestions] --> Requirements
     Requirements --> Review[Administrator review]
     Review --> Desired[Approved desired state]
     Windows[Windows AD DS] --> Read[Read-only discovery]
     Read --> Actual[Versioned observations]
-    Actual --> Compare[Compare and simulate]
+    Actual --> Evidence[Typed evidence and coverage]
+    Evidence --> Compare[Compare and simulate]
+    Evidence --> Graph[Identity graph and isolated projections]
+    Evidence --> Domains[Domain and forest catalog]
     Desired --> Compare
     Compare --> Plan[Deterministic plan]
     Plan --> Approve[Independent digest-bound approval]
@@ -45,9 +47,14 @@ flowchart LR
     Actual --> Monitor[Compliance and drift]
     History --> Monitor
     Monitor --> Outputs[Console, reports and optional integrations]
+    Graph --> Outputs
+    Domains --> Outputs
+    Fictional[Fixed fictional evidence] --> Cloud[Nemotron on OpenRouter]
+    Cloud --> Validation[Local conclusion and citation validation]
+    Validation --> Outputs
 ```
 
-The FastAPI control plane and React console use a single durable SQLite worker. Optional model inference produces drafts tied to server-selected source excerpts. Organization and project grants govern uploads, review and execution. Optional OIDC maps verified subjects to existing workspace grants. [Architecture](docs/adie/architecture.md) · [Security](SECURITY.md) · [Integration contracts](docs/adie/integrations.md)
+The FastAPI control plane and React console use a single durable SQLite worker. The active lab profile uses deterministic document interpretation and the pinned OpenRouter evaluation path. Organization and project grants govern uploads, review and execution. Optional OIDC maps verified subjects to existing workspace grants. [Architecture](docs/adie/architecture.md) · [Security](SECURITY.md) · [Integration contracts](docs/adie/integrations.md)
 
 ## Measured results
 
@@ -60,6 +67,10 @@ The FastAPI control plane and React console use a single durable SQLite worker. 
 | Browser | Visible Chromium exercised native discovery, bilingual review, comparison, digest-bound approval, the Digital Twin and public PDF generation through a read-only profile. |
 
 Full results and readiness gates are in the [V3 engineering report](docs/adie/v3-acceptance.md). The earlier V2 LDAP campaign independently verified and reversed **7/7** operations. [V2 acceptance evidence](docs/adie/acceptance.md)
+
+## December 2026 lab recovery
+
+The existing Fedora lab controller was started on its isolated libvirt network, and Virtual Machine Manager opened its SPICE console. This campaign added a typed evidence index, nested membership policy checks, a persisted membership simulation, a domain catalog, and a pinned OpenRouter evaluation path that uses fictional evidence. [Recovery and experimental validation](docs/adie/recovery-validation.md) · [AI evaluation](docs/adie/cloud-evaluation.md)
 
 ## Quick start
 

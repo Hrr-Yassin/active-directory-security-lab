@@ -239,3 +239,14 @@ def test_public_reports_strip_directory_identity_and_preserve_counts(running, to
             assert data.status_code == 200
             assert b"atelier.example" not in data.content
             assert 'adie-public-report.' + format in data.headers["Content-Disposition"]
+
+
+def test_reconciliation_requires_execution_permission_and_mutation_task(running):
+    app, _ = running
+    with session(app, "operator") as operator, session(app, "auditor") as auditor, session(app, "external", "two") as external:
+        task = operator.post(PROJECT + "/profiles/directory/discover").json()
+        route = PROJECT + f"/tasks/{task['id']}/reconciliation"
+        assert auditor.get(route).json() == []
+        assert auditor.post(route).status_code == 403
+        assert external.get(route).status_code == 404
+        assert operator.post(route).status_code == 422
