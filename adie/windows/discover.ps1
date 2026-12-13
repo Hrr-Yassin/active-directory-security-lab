@@ -211,14 +211,15 @@ Observe 'group' 'Get-ADGroup' {
     }
     @{ count = [Math]::Min($rows.Count,$limit); partial = ($rows.Count -gt $limit) }
 }
-Observe 'membership' 'Get-ADGroupMember / primaryGroupID' {
+Observe 'membership' 'Get-ADGroup member attribute / primaryGroupID' {
     $groups = @($objects | Where-Object kind -eq 'group')
     $directObserved = [System.Collections.Generic.List[string]]::new()
     $unread = 0
     foreach ($group in $groups) {
         try {
-            foreach ($member in @(Get-ADGroupMember -Identity $group.dn -Server $server)) {
-                Add-Link $member.DistinguishedName $group.dn 'member_of' 'membership' @{ primary = $false }
+            $groupRecord = Get-ADGroup -Identity $group.dn -Server $server -Properties member
+            foreach ($memberDN in @($groupRecord.member)) {
+                Add-Link $memberDN $group.dn 'member_of' 'membership' @{ primary = $false }
             }
             $directObserved.Add($group.id)
         } catch { $unread++ }

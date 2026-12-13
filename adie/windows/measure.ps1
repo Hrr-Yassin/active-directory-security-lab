@@ -6,9 +6,13 @@ Import-Module ActiveDirectory
 $root = [ADSI]'LDAP://localhost/RootDSE'
 $base = [string]$root.Properties['defaultNamingContext'][0]
 $dc = [string]$root.Properties['dnsHostName'][0]
-$forest = [DirectoryServices.ActiveDirectory.Forest]::GetCurrentForest()
-$domain = [DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain()
-if ($domain.Name -ne $options.expected_domain) { throw 'Wrong approved domain' }
+$expectedBase = ($options.expected_domain.Split('.') | ForEach-Object { 'DC=' + $_ }) -join ','
+if ($base -ne $expectedBase) { throw 'Wrong approved domain' }
+if ($null -eq $options.inventory -or $options.inventory) {
+    $context = [DirectoryServices.ActiveDirectory.DirectoryContext]::new('DirectoryServer', $dc)
+    $domain = [DirectoryServices.ActiveDirectory.Domain]::GetDomain($context)
+    $forest = $domain.Forest
+}
 
 function Count-DirectoryFilter {
     param([string]$Filter)

@@ -203,7 +203,7 @@ function App() {
       case 'explorer': return snapshot ? <Explorer workspace={workspace} snapshot={snapshot} selectedSnapshot={snapshotId} onSnapshot={setSnapshotId} show={setEvidenceId} project={project} notify={notify} /> : block
       case 'graph': return snapshot ? <Suspense fallback={<Wait label="Loading the identity graph" />}>
         <Twin snapshot={snapshot} history={workspace.snapshots} desiredId={workspace.desired?.id} onSnapshot={setSnapshotId}
-          project={project} show={setEvidenceId} dark={dark} /></Suspense> : block
+          project={project} show={setEvidenceId} dark={dark} canSimulate={capable('plan')} /></Suspense> : block
       case 'documents': return <Documents project={project} purpose="requirements" refresh={refresh} notify={notify} capable={capable} />
       case 'architecture': return <Architecture workspace={workspace} project={project} capable={capable} notify={notify} refresh={refresh} />
       case 'comparison': return <Comparison workspace={workspace} project={project} show={setEvidenceId} navigate={navigate} />

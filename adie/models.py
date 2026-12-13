@@ -75,9 +75,11 @@ class Snapshot(Contract):
     collected_at: datetime = Field(default_factory=utcnow)
     profile: str
     mode: Literal["native", "fixture", "endpoint_import"]
+    native_transport: Literal["psrp", "ldaps"] | None = Field(default=None, exclude_if=lambda value: value is None)
     version: int = 0
     domain: str | None = None
     base_dn: str | None = None
+    expected_sections: list[str] = Field(default_factory=list)
     sections: dict[str, Observation] = Field(default_factory=dict)
     entities: list[Entity] = Field(default_factory=list)
     relationships: list[Relationship] = Field(default_factory=list)
@@ -95,9 +97,22 @@ class Snapshot(Contract):
 
     @property
     def complete(self) -> bool:
-        return bool(self.sections) and all(
+        return bool(self.sections) and set(self.expected_sections).issubset(self.sections) and all(
             section.evidence.visibility.usable for section in self.sections.values()
         )
+
+    @property
+    def domain_sid(self) -> str | None:
+        identity = self.sections.get("domain")
+        if identity and identity.evidence.visibility.usable:
+            sid = identity.values.get("sid")
+            if isinstance(sid, str) and sid:
+                return sid.upper()
+        return None
+
+    def differs_in_domain_identity(self, other: "Snapshot") -> bool:
+        left, right = self.domain_sid, other.domain_sid
+        return left is not None and right is not None and left != right
 
 
 SafeName = Annotated[

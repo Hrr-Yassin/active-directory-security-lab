@@ -70,7 +70,7 @@ def verify_tls_peer(connection: Connection, hostname: str) -> None:
 
 
 @contextmanager
-def open_ldap(endpoint: LdapEndpoint, settings: Settings, *, username=None, password=None) -> Iterator[Connection]:
+def open_ldap(endpoint: LdapEndpoint, settings: Settings, *, username=None, password=None, read_only=False) -> Iterator[Connection]:
     try:
         credential = password if password is not None else settings.secret(endpoint.credential_ref)
     except (OSError, ValueError) as exc:
@@ -83,7 +83,7 @@ def open_ldap(endpoint: LdapEndpoint, settings: Settings, *, username=None, pass
         Server(endpoint.address or endpoint.host, port=endpoint.port, use_ssl=True,
                tls=tls, get_info=NONE, connect_timeout=endpoint.timeout),
         user=username or endpoint.username, password=credential,
-        auto_referrals=False, auto_range=False, read_only=False, receive_timeout=endpoint.timeout,
+        auto_referrals=False, auto_range=False, read_only=read_only, receive_timeout=endpoint.timeout,
         return_empty_attributes=False, fast_decoder=False,
     )
     try:

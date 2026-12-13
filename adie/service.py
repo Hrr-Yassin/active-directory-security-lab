@@ -16,10 +16,8 @@ from .windows_controls import WindowsDirectory
 
 
 def latest_native(store: Store, conn, binding: Binding, profile: str) -> Snapshot | None:
-    for row in store.list(conn, binding, "snapshot", tag=profile, limit=40):
-        if row["mode"] == "native" and row.get("domain"):
-            return Snapshot.model_validate(row)
-    return None
+    row = store.latest_native_snapshot(conn, binding, profile)
+    return Snapshot.model_validate(row) if row else None
 
 
 def current_desired(store: Store, conn, binding: Binding, profile: str) -> DesiredState | None:
@@ -29,6 +27,10 @@ def current_desired(store: Store, conn, binding: Binding, profile: str) -> Desir
 
 def configuration_digest(profile: Profile) -> str:
     exclude = {"windows_controls", "windows_execution"} if not (profile.windows_controls or profile.windows_execution) else set()
+    if not profile.ldap_verification:
+        exclude.add("ldap_verification")
+    if not profile.ldap_discovery:
+        exclude.add("ldap_discovery")
     return digest(profile.model_dump(mode="json", exclude=exclude))
 
 
@@ -42,7 +44,12 @@ def record_snapshot(store: Store, conn, binding: Binding, snapshot: Snapshot, pr
     desired = current_desired(store, conn, binding, saved.profile)
     unaligned = [finding.model_dump(mode="json") for finding in compare(saved, desired, profile.scope_dn)
                  if finding.status in ("DIFFERENT", "MISSING")] if desired and profile else []
-    change = compare_snapshots(previous, saved) if previous and previous.domain == saved.domain else []
+    replaced_domain = bool(previous and previous.domain == saved.domain and previous.differs_in_domain_identity(saved))
+    if replaced_domain:
+        store.audit(conn, binding, actor, "directory.identity_changed", saved.id, {"previous_snapshot_id": previous.id})
+    comparable = bool(previous and previous.domain == saved.domain and not replaced_domain
+                      and (previous.native_transport or "psrp") == (saved.native_transport or "psrp"))
+    change = compare_snapshots(previous, saved) if comparable else []
     substantive = [entry for entry in change if entry["change"] != "VISIBILITY_CHANGED"]
     previous_state = {}
     try:
@@ -91,10 +98,7 @@ def schedule(store: Store, settings: Settings):
             for profile in project.profiles:
                 if not profile.interval_seconds:
                     continue
-                row = conn.execute("""
-                    SELECT created_at FROM tasks WHERE organization=? AND project=? AND profile=? AND kind='discovery'
-                    ORDER BY created_at DESC LIMIT 1
-                """, (*binding, profile.id)).fetchone()
+                row = store.latest_discovery(conn, binding, profile.id)
                 if not row or (now - datetime.fromisoformat(row["created_at"])).total_seconds() >= profile.interval_seconds:
                     exists = conn.execute("""
                         SELECT 1 FROM tasks WHERE organization=? AND project=? AND profile=? AND kind='discovery'

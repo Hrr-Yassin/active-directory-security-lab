@@ -72,7 +72,10 @@ class Store:
             conn.execute("PRAGMA journal_mode=WAL")
         with self.db(write=True) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            migrations = ("001_initial.sql", "002_model_usage.sql", "003_model_request_evidence.sql", "004_oidc_flow.sql")
+            migrations = (
+                "001_initial.sql", "002_model_usage.sql", "003_model_request_evidence.sql",
+                "004_oidc_flow.sql", "005_native_snapshot_index.sql",
+            )
             if not 0 <= version <= len(migrations):
                 raise RuntimeError("Unsupported database schema. Restore a compatible backup before starting.")
             for number, name in enumerate(migrations[version:], version + 1):
@@ -212,6 +215,16 @@ class Store:
             args = (*binding, kind, tag, limit)
         return [json.loads(row["payload"]) for row in conn.execute(sql, args)]
 
+    def latest_native_snapshot(self, conn, binding: Binding, profile: str) -> dict | None:
+        row = conn.execute("""
+            SELECT payload FROM records
+            WHERE organization=? AND project=? AND tag=? AND kind='snapshot'
+              AND json_extract(payload, '$.mode')='native'
+              AND json_extract(payload, '$.domain') <> ''
+            ORDER BY version DESC LIMIT 1
+        """, (*binding, profile)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
     def current_requirements(self, conn, binding: Binding) -> list[dict]:
         rows = conn.execute("""
             SELECT r.payload FROM records r
@@ -259,6 +272,14 @@ class Store:
             SELECT * FROM tasks WHERE organization=? AND project=? ORDER BY created_at DESC LIMIT ?
         """, (*binding, limit))
         return [dict(row) for row in rows]
+
+    def latest_discovery(self, conn, binding: Binding, profile: str) -> dict | None:
+        row = conn.execute("""
+            SELECT id, status, detail, created_at, finished_at FROM tasks
+            WHERE organization=? AND project=? AND profile=? AND kind='discovery'
+            ORDER BY created_at DESC LIMIT 1
+        """, (*binding, profile)).fetchone()
+        return dict(row) if row else None
 
     def cancel(self, conn, binding: Binding, task_id: str, actor: str):
         task = self.task(conn, binding, task_id)

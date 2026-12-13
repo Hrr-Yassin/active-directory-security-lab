@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BookOpenCheck, CalendarClock, ChevronRight, Download, FileBarChart, History, MessageSquareText, Search, Send, ShieldCheck } from 'lucide-react'
 import { date, human, json, projectPath, request } from './api'
-import type { Answer, Change, CompliancePoint, Control, Profile, ProviderStatus, Session, Snapshot, Workspace } from './api'
+import type { Answer, Change, CompliancePoint, Control, DomainObservation, Profile, ProviderStatus, Session, Snapshot, Workspace } from './api'
 import { Badge, Callout, Empty, EvidenceLink, Modal, Panel, problem, Wait } from './ui'
 import type { Notify, ShowEvidence } from './ui'
 export function Compliance({ project, snapshot, controls, show, notify }: {
@@ -153,7 +153,109 @@ export function Assistant({ project, snapshot, show, capable }: { project: strin
         <button className="source-button" disabled={!capable('assistant') || busy} key={q} onClick={() => void ask(q)}><span>{q}</span><ChevronRight size={16} /></button>)}</div>
       <div className="panel-body"><Callout>Responses cite recorded evidence. The assistant has no directory execution capability.</Callout></div>
     </Panel>
+    {capable('assistant') && <CloudEvaluation key={snapshot.id} project={project} snapshot={snapshot} show={show} />}
+    {capable('assistant') && <PolicyExplanations key={snapshot.id} project={project} snapshot={snapshot} show={show} />}
   </div>
+}
+
+type PolicyExplanation = {
+  table_id: string | null
+  controls: { id: string; title: string; status: string; exception_id: string | null
+    basis: { predicate: string; state: string; evidence_id: string | null }[] }[]
+}
+
+function PolicyExplanations({ project, snapshot, show }: { project: string; snapshot: Snapshot; show: ShowEvidence }) {
+  const path = projectPath(project, `/snapshots/${snapshot.id}/policy-explanations`)
+  const [result, setResult] = useState<PolicyExplanation | null>(null)
+  const [selected, setSelected] = useState('')
+  const [review, setReview] = useState<{ outcome: string; latency_ms: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    void request<PolicyExplanation>(path).then(value => { if (live) setResult(value) })
+      .catch(cause => { if (live) setError(problem(cause)) })
+    return () => { live = false }
+  }, [path])
+  async function regenerate() {
+    setBusy(true); setError('')
+    try {
+      setReview(await request<NonNullable<typeof review>>(projectPath(project, '/assistant/policy-table'), json('POST')))
+      setResult(await request<PolicyExplanation>(path))
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  const control = result?.controls.find(item => item.id === selected) ?? result?.controls[0]
+  return <Panel title="Evidence for policy decisions" caption="Validated OpenRouter decision table applied locally to this snapshot">
+    <div className="panel-body stack compact">
+      <button className="secondary" disabled={busy} onClick={() => void regenerate()}>
+        {busy ? 'Validating…' : 'Generate policy decision table'}
+      </button>
+      {review && <p><Badge value={review.outcome} /> · {(review.latency_ms / 1000).toFixed(2)} seconds</p>}
+      {error && <Callout tone="danger">{error}</Callout>}
+      {result && !result.table_id && <p>Generate a verified table to explain locally evaluated controls.</p>}
+      {control && <>
+        <label>Control explanation<select value={control.id} onChange={event => setSelected(event.target.value)}>
+          {result?.controls.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select></label>
+        <Badge value={control.status} />
+        <ul>{control.basis.map(check => <li key={check.predicate}>
+          {human(check.predicate.replace('/', ' · '))} · {human(check.state)}
+          {check.evidence_id && <EvidenceLink id={check.evidence_id} show={show} />}
+        </li>)}</ul>
+      </>}
+    </div>
+  </Panel>
+}
+
+function CloudEvaluation({ project, snapshot, show }: { project: string; snapshot: Snapshot; show: ShowEvidence }) {
+  const [scenario, setScenario] = useState('below')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<{
+    outcome: string; latency_ms: number; baseline: { status: string }; attribution_match: boolean | null;
+  } | null>(null)
+  const [assessment, setAssessment] = useState<{
+    status: string; evidence_id: string | null; observed_minimum: number | null; required_minimum: number;
+    fictional_evaluation: { outcome: string } | null;
+  } | null>(null)
+  const assessmentPath = projectPath(project, `/snapshots/${snapshot.id}/password-length-assessment`)
+  useEffect(() => {
+    let mounted = true
+    void request<NonNullable<typeof assessment>>(assessmentPath).then(row => { if (mounted) setAssessment(row) })
+      .catch(cause => { if (mounted) setError(problem(cause)) })
+    return () => { mounted = false }
+  }, [assessmentPath])
+  async function run() {
+    setBusy(true); setError(''); setResult(null)
+    try {
+      setResult(await request<NonNullable<typeof result>>(projectPath(project, '/assistant/cloud-evaluation'),
+        json('POST', { case: scenario })))
+      setAssessment(await request<NonNullable<typeof assessment>>(assessmentPath))
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  return <Panel title="OpenRouter reasoning evaluation" caption="Nemotron 3.5 Lightning · fixed fictional evidence">
+    <div className="panel-body stack compact">
+      {assessment && <dl className="facts"><dt>Observed domain minimum</dt><dd>{assessment.observed_minimum ?? 'Unavailable'}</dd>
+        <dt>Local assessment</dt><dd><Badge value={assessment.status} /> · minimum {assessment.required_minimum}
+          {assessment.evidence_id && <EvidenceLink id={assessment.evidence_id} show={show} />}</dd>
+        <dt>Analogous fictional case</dt><dd>{assessment.fictional_evaluation?.outcome ?? 'Awaiting evaluation'}</dd></dl>}
+      <label>Evidence case<select value={scenario} disabled={busy} onChange={event => { setScenario(event.target.value); setResult(null) }}>
+        <option value="below">Below threshold</option><option value="equal">At threshold</option>
+        <option value="above">Above threshold</option><option value="missing">Missing observation</option>
+        <option value="partial">Partial coverage</option><option value="stale">Stale observation</option>
+      </select></label>
+      <button className="secondary" disabled={busy} onClick={() => void run()}>
+        {busy ? 'Evaluating…' : 'Send fictional case to OpenRouter'}
+      </button>
+      {error && <Callout tone="danger">{error}</Callout>}
+      {result && <dl className="facts"><dt>Validation</dt><dd><Badge value={result.outcome} /></dd>
+        <dt>Deterministic result</dt><dd>{result.baseline.status}</dd>
+        <dt>Evidence attribution</dt><dd>{result.attribution_match === null ? 'Unavailable' : result.attribution_match ? 'Matched' : 'Rejected'}</dd>
+        <dt>Latency</dt><dd>{(result.latency_ms / 1000).toFixed(2)} seconds</dd></dl>}
+    </div>
+  </Panel>
 }
 export function Reports({ project, snapshot, canReport }: {project: string; snapshot: Snapshot; canReport: boolean}) {
   const [audience, setAudience] = useState('public')
@@ -194,6 +296,8 @@ export function Settings({ profile, session, project, capable, notify }: {
     recent_delivery: Record<string, number>; recovery: Record<string, { status: string; at: string }>;
   } | null>(null)
   const [runtimeError, setRuntimeError] = useState('')
+  const [domains, setDomains] = useState<Record<string, DomainObservation> | null>(null)
+  const [domainsError, setDomainsError] = useState('')
   useEffect(() => {
     setProvider(null)
     setConsent(false)
@@ -205,6 +309,14 @@ export function Settings({ profile, session, project, capable, notify }: {
       void request<ProviderStatus>(projectPath(project, '/inference/status')).then(setProvider)
         .catch(error => notify(problem(error), 'danger'))
     }
+  }, [project])
+  useEffect(() => {
+    let mounted = true
+    setDomains(null); setDomainsError('')
+    void request<Record<string, DomainObservation>>(projectPath(project, '/directory-domains'))
+      .then(value => { if (mounted) setDomains(value) })
+      .catch(cause => { if (mounted) setDomainsError(problem(cause)) })
+    return () => { mounted = false }
   }, [project])
   async function probe() {
     setProbing(true)
@@ -223,6 +335,7 @@ export function Settings({ profile, session, project, capable, notify }: {
   return <div className="stack"><div className="columns">
     <Panel title="Infrastructure profile" caption="Managed by the service operator"><div className="panel-body">
       {profile ? <dl className="facts"><dt>Profile</dt><dd>{profile.label}</dd><dt>Domain</dt><dd>{profile.domain}</dd>
+        <dt>Discovery transport</dt><dd>{profile.discovery_transport}</dd>
         <dt>Managed write scope</dt><dd>{profile.scope ?? 'No write scope configured'}</dd><dt>Execution connector</dt><dd>{profile.connectors.join(', ') || 'Unavailable'}</dd>
         <dt>Enrolled Windows controls</dt><dd>{profile.windows_controls.length || 'None'}</dd>
         <dt>Drift interval</dt><dd>{profile.poll_seconds ? `${profile.poll_seconds} seconds` : 'Manual discovery'}</dd></dl> :
@@ -244,7 +357,28 @@ export function Settings({ profile, session, project, capable, notify }: {
         <dt>Recent delivery receipts</dt><dd>{runtime.recent_delivery.accepted ?? 0} accepted · {runtime.recent_delivery.failed ?? 0} failed</dd>
       </dl></div> : runtimeError ? <Callout tone="danger">{runtimeError}</Callout> : <Wait label="Loading operations evidence" />}
     </Panel>
-    {capable('assistant') && <Panel title="Model provider" caption="Requirement suggestions and provider usage">
+    <Panel title="Directory domains" caption="Configured profiles and forests reported during native discovery">
+      {domainsError ? <Callout tone="danger">{domainsError}</Callout> : !domains ? <Wait label="Loading domains" />
+        : <div className="panel-body mini-list">{Object.entries(domains).map(([domain, entry]) => <div key={domain}>
+          <strong>{domain}</strong>
+          {entry.profiles.map(source => {
+            const latest = source.latest_discovery
+            const pending = latest && !['COMPLETED', 'PARTIAL'].includes(latest.status)
+            return <p key={source.id}>{source.label} · {source.observed_at ? date(source.observed_at) : 'No successful discovery'}
+              {source.domain_sid && <small> · {source.domain_sid}</small>}
+              {pending && <small> · {human(latest.status)}{latest.detail && ` · ${human(latest.detail)}`}</small>}</p>
+          })}
+          {Object.entries(entry.reported_forests).map(([forest, observation]) => {
+            const otherDomains = observation.members.filter(member => member !== forest)
+            const partial = observation.membership_sources?.some(source => source.visibility === 'PARTIALLY_OBSERVED')
+            return <p key={forest}>Reported forest {forest}
+              {otherDomains.length > 0 && <small> · Additional domains {otherDomains.join(', ')}</small>}
+              {partial ? <small> · Partial membership coverage</small>
+                : !observation.members.length && <small> · Membership coverage unavailable</small>}</p>
+          })}
+        </div>)}</div>}
+    </Panel>
+    {capable('assistant') && provider?.configured && <Panel title="Model provider" caption="Requirement suggestions and provider usage">
       {provider?.configured ? <div className="panel-body stack compact">
         <dl className="facts"><dt>Provider</dt><dd>{provider.provider} · {provider.model}</dd>
           <dt>Mode</dt><dd>{human(provider.mode)}</dd><dt>Tokens today</dt><dd>{provider.usage.tokens} / {provider.daily_tokens}</dd>

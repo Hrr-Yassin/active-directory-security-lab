@@ -2,6 +2,28 @@
 
 Commands target the dedicated pilot. Obtain approval before changing an existing VM. Use fresh, distinct lab passwords and store them in the lab owner’s password manager. Run guest scripts from Windows PowerShell 5.1 with the privileges specified by each script.
 
+## Recover the existing pilot first
+
+~~~bash
+virsh -r -c qemu:///system list --all
+virsh -r -c qemu:///session list --all
+virsh -r -c qemu:///system pool-list --all
+virsh -r -c qemu:///system domblklist idlab-dc01
+virsh -r -c qemu:///system snapshot-list idlab-dc01
+virsh -r -c qemu:///system net-dumpxml ad-identity-lab
+~~~
+
+The measured Fedora setup uses the system connection. The existing idlab-dc01 guest has a QCOW2 overlay with a backing volume and a separate evidence disk. Retain the full chain and persistent definition. The network XML should have a single host-only bridge and no forwarding element.
+
+~~~bash
+virsh -c qemu:///system domstate idlab-dc01
+# Start the guest if its state is "shut off".
+virsh -c qemu:///system start idlab-dc01
+virt-manager --connect qemu:///system --show-domain-console idlab-dc01
+~~~
+
+Use the existing read-only ADIE discovery profile with an owner-only credential reference. The [experimental runbook](adie/recovery-validation.md) covers collection, independent verification and database recovery. Follow the new installation steps below only when the lab owner confirms there is no recoverable guest.
+
 ## 1. Prepare Fedora and the network
 
 ~~~bash

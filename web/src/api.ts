@@ -3,17 +3,34 @@ export interface Evidence { id: string; source: string; collected_at: string; su
 export interface Fact { evidence: Evidence; values: Record<string, unknown> }
 export interface Entity { id: string; kind: string; name: string; dn: string | null; sid: string | null; evidence: Evidence; attributes: Record<string, unknown> }
 export interface Edge { source_id: string; target_id: string; kind: string; evidence_id: string; attributes: Record<string, unknown> }
+export interface MembershipFinding { source_id: string; target_id: string; requirement_id: string; path: string[]; evidence_ids: string[] }
 export interface GraphContext {
   relationships: Edge[]
   unmapped_acl_entries: number
   principals: Entity[]
   acl_resolution: { total: number; resolved: number; categories: Record<string, number>; unresolved: { kind: string; target: string; entry: number; reason: string; principal_reason: string; evidence_id: string }[] }
   membership_conflicts: { source_id: string; target_id: string; requirement_id: string; evidence_ids: string[] }[]
+  prohibited_memberships: MembershipFinding[]
 }
-export interface Snapshot { id: string; version: number; profile: string; mode: string; collected_at: string; domain: string | null; base_dn: string | null; sections: Record<string, Fact>; entities: Entity[]; relationships: Edge[] }
+export interface MembershipSimulation {
+  id: string; version: number; rollback_verified: boolean; access_pairs_not_evaluated: number
+  change: { member_id: string; group_id: string }
+  evidence_ids: string[]
+  access: { principal_id: string; resource_id: string; before: string; after: string; evidence_ids: string[] }[]
+  policy_violations_before: MembershipFinding[]
+  policy_violations_after: MembershipFinding[]
+}
+export interface DomainObservation {
+  profiles: {
+    id: string; label: string; snapshot_id: string | null; observed_at: string | null; domain_sid: string | null
+    latest_discovery?: Pick<Task, 'id' | 'status' | 'detail' | 'created_at' | 'finished_at'> | null
+  }[]
+  reported_forests: Record<string, { members: string[]; membership_sources: { evidence_id: string; visibility: Visibility }[] }>
+}
+export interface Snapshot { id: string; version: number; profile: string; mode: string; collected_at: string; domain: string | null; base_dn: string | null; expected_sections?: string[]; sections: Record<string, Fact>; entities: Entity[]; relationships: Edge[] }
 export interface SnapshotSummary { id: string; version: number; mode: string; collected_at: string; entity_count: number; domain: string | null; visibility: Record<string, number> }
 export interface WindowsEnrollment { id: string; family: string; values: (number | boolean | null)[] }
-export interface Profile { id: string; label: string; domain: string; scope: string | null; execution: boolean; poll_seconds: number; connectors: string[]; windows_controls: WindowsEnrollment[] }
+export interface Profile { id: string; label: string; domain: string; scope: string | null; discovery_transport: 'LDAPS' | 'PSRP'; execution: boolean; poll_seconds: number; connectors: string[]; windows_controls: WindowsEnrollment[] }
 export interface Task { id: string; kind: string; reference: string | null; status: string; actor: string; detail: string | null; active_operation: string | null; created_at: string; started_at: string | null; finished_at: string | null }
 export interface Ref { kind: string; path: string }
 export type Intent = { type: 'object'; target: Ref; description?: string | null; disabled?: boolean | null; require_existing?: boolean }
@@ -47,7 +64,9 @@ export interface GreenfieldPlan { id: string; created_at: string; design: { name
 export interface Impact { affected_users: string[]; affected_computers: string[]; affected_groups: string[]; affected_policies: string[]; related_resources: string[]; introduced_cycles: string[]; hypotheses: string[]; evidence_ids: string[]; risk: string; risk_factors: string[]; projected_changes?: { operation_id: string; target: string; before: unknown; after: unknown }[]; access_projections?: { principal_id: string; resource_id: string; before: string; after: string; evidence_ids: string[] }[]; access_pairs_not_evaluated?: number }
 export interface Approval { approver: string; requester: string; plan_digest: string; expires_at: string }
 export interface Receipt { operation_id: string; status: string; evidence_id: string; timestamp: string; code: string | null; observed: unknown }
-export interface PlanDetail { plan: Plan; simulation: Impact; approvals: Partial<Record<'apply' | 'rollback', Approval>>; runs: { task: Task; receipts: Receipt[]; verification: { source?: string; method: string; collected_at?: string; checks: { operation_id: string; status: string; evidence_id: string }[] } | null; preflight?: { findings: Finding[]; observations: Record<string, Fact> } | null }[] }
+export interface MembershipReconciliation { id: string; observation: 'PRECONDITION_OBSERVED' | 'POSTCONDITION_OBSERVED' | 'MEMBERSHIP_INCONCLUSIVE'; observed_at: string; membership: boolean | null; source: string; revision: string }
+export interface ObjectReconciliation { id: string; observation: string; observed_at: string; operation_kind: 'create' | 'describe' | 'disable'; observed: unknown; source: string; revision: string | null }
+export interface PlanDetail { plan: Plan; simulation: Impact; approvals: Partial<Record<'apply' | 'rollback', Approval>>; runs: { task: Task; receipts: Receipt[]; verification: { source?: string; method: string; collected_at?: string; checks: { operation_id: string; status: string; evidence_id: string }[] } | null; preflight?: { findings: Finding[]; observations: Record<string, Fact> } | null; reconciliation?: (MembershipReconciliation | ObjectReconciliation)[] }[] }
 export interface Control { id: string; title: string; description: string; status: string; scope: string; source: string; severity: string; expected: unknown; observed: unknown; evidence_id: string | null; recommendation: string; limitation: string }
 export interface CompliancePoint { id: string; version: number; collected_at: string; counts: Record<string, number> }
 export interface Change { change: string; object: string; target?: string; fields: string[]; evidence: string[] }

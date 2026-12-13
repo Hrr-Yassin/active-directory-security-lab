@@ -60,6 +60,8 @@ The deterministic path handles approved native objects and memberships when a st
 
 The manual Windows campaign used the existing approved laboratory credential and separate Windows sessions to read configuration back. The production connector enforces separate read and write identities, scoped target enrollment and digest-bound application approvals. The native lab did not provide a distinct approved Windows writer for the browser campaign. The browser could record an approval on a read-only profile, while native mutation remained unavailable through that profile.
 
+The December 13 follow-up qualified a live API apply and rollback for one unlinked GPO DWORD using a separate ordinary account and dedicated endpoint. The delegated result is specific to that GPO setting. [Recovery and validation](recovery-validation.md#delegated-windows-gpo-writer)
+
 ## Configured operations
 
 | Family | Support and native result |

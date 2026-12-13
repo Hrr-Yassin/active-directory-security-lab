@@ -225,12 +225,24 @@ def evaluate_value(value, operator: str, expected) -> bool | None:
             return bool(value)
 
 
+def control_applicability(snapshot: Snapshot, rule: Control) -> bool | None:
+    platform = snapshot.sections.get("host.platform")
+    role = platform.values.get("domain_role") if platform and platform.evidence.visibility.usable else None
+    if rule.id == "C16" and platform and platform.evidence.visibility.usable:
+        if platform.values.get("domain_joined") is False and str(platform.values.get("edition", "")).lower().startswith("core"):
+            return False
+    return {
+        "directory": False if snapshot.mode == "endpoint_import" else True if snapshot.domain else None,
+        "dc": role in (4, 5) if role is not None else None,
+        "workstation": role in (0, 1) if role is not None else None,
+        "endpoint": True if role is not None else None,
+    }[rule.scope]
+
+
 def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None, *, as_of: datetime | None = None,
              exceptions: list[ControlException] | None = None) -> list[BaselineFinding]:
     controls = built_in_controls() if catalog is None else catalog
     results = []
-    platform = snapshot.sections.get("host.platform")
-    role = platform.values.get("domain_role") if platform and platform.evidence.visibility.usable else None
     now = as_of or utcnow()
     approved = {item.control_digest: item for item in reversed(exceptions or []) if item.profile == snapshot.profile
                 and item.approved_at <= now < item.expires_at}
@@ -248,15 +260,7 @@ def evaluate(snapshot: Snapshot, catalog: list[Control] | None = None, *, as_of:
                     value = section.values.get(predicate.key)
             observed[predicate.section + "/" + predicate.key] = value
             predictions.append(evaluate_value(value, predicate.operator, predicate.value))
-        applicable = {
-            "directory": False if snapshot.mode == "endpoint_import" else True if snapshot.domain else None,
-            "dc": role in (4, 5) if role is not None else None,
-            "workstation": role in (0, 1) if role is not None else None,
-            "endpoint": True if role is not None else None,
-        }[rule.scope]
-        if rule.id == "C16" and platform and platform.evidence.visibility.usable:
-            if platform.values.get("domain_joined") is False and str(platform.values.get("edition", "")).lower().startswith("core"):
-                applicable = False
+        applicable = control_applicability(snapshot, rule)
         if applicable is False:
             status = "NOT_APPLICABLE"
         elif applicable is None:

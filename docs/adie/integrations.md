@@ -16,17 +16,10 @@ Run `python -m adie schema --kind exchange` and `python -m adie schema --kind ex
 
 An optional `[projects.aria_read]` enrolls an exact ARIA Team API URL, a reviewed session ID and a read credential reference. A scoped integration sender can call `POST /integrations/aria/sync?profile=...`. ADIE reads `GET /api/team/{session_id}/findings` and imports only findings with current evidence and recorded human review. Imported items carry opaque references and reviewed severity categories. The ARIA health endpoint responded during V3 validation. Live findings exchange still requires an approved reader reference for an existing review session.
 
-## Model access
+## OpenRouter reasoning evaluation
 
-By default the control plane starts without a provider. Configure `[projects.model_provider]` for a loopback or approved HTTPS provider that implements JSON-schema chat completions and model listing. The API requires excerpt selection and consent on each request. Hosts, ordinary directory evidence, credentials and unselected text stay outside the input path. The redaction step strips common identity strings. Review the chosen excerpts before authorizing any external transfer.
+The project Evidence assistant sends only fixed fictional policy cases to the pinned Nemotron 3.5 Lightning free endpoint. Use the existing owner-only `.env` credential or provide `OPENROUTER_API_KEY` to the service process. Keep document inference provider blocks out of this deployment. Legacy V3 document suggestions have a separate configuration contract and historical results.
 
-```toml
-[projects.model_provider]
-id = "local-model"
-base_url = "http://127.0.0.1:11434/v1"
-model = "your-installed-model"
-daily_tokens = 30000
-timeout = 45
-```
+`POST /api/v1/projects/{project}/assistant/cloud-evaluation` requires assistant permission and a body containing a single `case` selector. Valid cases are `below`, `equal`, `above`, `missing`, `partial` and `stale`. The response records the deterministic baseline, the provider response classification, attribution and latency. The accepted conclusion appears only after validation. [Configuration and measured model results](cloud-evaluation.md)
 
-External calls require explicit remote configuration and an approved source digest in `remote_document_digests`. Ordinary uploads require the additional sharing class authorization. Billable providers require an authorized cost ceiling. ADIE reserves the budget before dispatch, holds estimates for ambiguous attempts and records usage and latency when supplied. Local Ollama can use `protocol = "ollama"` for its native structured response API. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+`GET /api/v1/projects/{project}/snapshots/{snapshot_id}/password-length-assessment` requires assistant permission. It returns the local evidence reference, visibility, observed threshold and decision. It joins an analogous fictional evaluation from project history when available. This route performs no network call.

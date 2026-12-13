@@ -115,7 +115,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     settings = load_settings()
-    profiles = [profile for project in settings.projects for profile in project.profiles]
+    profiles = [profile for project in settings.projects for profile in project.profiles if profile.endpoint]
     if not profiles:
         raise SystemExit("No Windows discovery profiles")
     profile = max(profiles, key=lambda item: len(item.sections))

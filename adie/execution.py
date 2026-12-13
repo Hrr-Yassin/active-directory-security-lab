@@ -240,7 +240,7 @@ def rollback(
                 raise DirectoryError("ROLLBACK_VERIFICATION_FAILED")
             if current:
                 revisions[current.guid] = current.revision
-            journal(_receipt(run, operation, "ROLLED_BACK", observed=observed, obj=obj, member=member))
+            journal(_receipt(run, operation, "ROLLED_BACK", observed=observed, obj=current or obj, member=member))
             reversed_count += 1
         except DirectoryError as exc:
             denied = exc.code.startswith(("ROLLBACK_REVISION", "ROLLBACK_OBJECT", "ROLLBACK_PRECONDITION", "ROLLBACK_MEMBER", "ROLLBACK_FLAGS"))
