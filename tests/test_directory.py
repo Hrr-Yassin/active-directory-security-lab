@@ -9,7 +9,7 @@ from adie.compliance import evaluate
 from adie.discovery import RawInventory, normalize, parent_dn
 from adie.execution import apply, approval_error, rollback
 from adie.ldap_directory import DirectoryError, DirectoryObject
-from adie.models import Approval, Entity, MembershipIntent, ObjectIntent, ObjectRef, Relationship, Visibility, utcnow
+from adie.models import Approval, Entity, MembershipIntent, ObjectIntent, ObjectRef, Relationship, Visibility, new_id, utcnow
 from adie.planning import compare, compare_snapshots, compile_plan, managed_dn, simulate
 
 
@@ -75,6 +75,33 @@ def test_observed_and_unavailable_audit_drift(topology):
     assert changes[0]["fields"] == ["policy"]
     after.sections["host.audit"].evidence.visibility = Visibility.ACCESS_DENIED
     assert compare_snapshots(before, after)[0]["change"] == "VISIBILITY_CHANGED"
+
+
+def test_forest_membership_drift_requires_coverage_and_a_matching_domain_sid(topology, tmp_path):
+    from adie.service import record_snapshot
+    from adie.storage import Binding, Store
+
+    before, _, observe, _ = topology()
+    before.mode = "native"
+    observe("domain", {"sid": "S-1-5-21-1-2-3"})
+    observe("forest.domains", {"domains": [before.domain]})
+    after = before.model_copy(deep=True, update={"id": new_id()})
+    after.sections["forest.domains"].values["domains"] = ["branch.atelier.example", before.domain]
+    assert compare_snapshots(before, after)[0]["change"] == "SETTING_CHANGED"
+    after.sections["forest.domains"].evidence.visibility = Visibility.PARTIALLY_OBSERVED
+    assert compare_snapshots(before, after)[0]["change"] == "VISIBILITY_CHANGED"
+
+    after.sections["domain"].values["sid"] = "S-1-5-21-4-5-6"
+    with pytest.raises(ValueError, match="different observed domain SIDs"):
+        compare_snapshots(before, after)
+    store = Store(tmp_path)
+    binding = Binding("lab", "identity")
+    with store.db(write=True) as connection:
+        record_snapshot(store, connection, binding, before, None, "discovery")
+        record_snapshot(store, connection, binding, after, None, "discovery")
+        assert store.list(connection, binding, "drift") == []
+        event, = [row for row in store.audit_history(connection, binding) if row["action"] == "directory.identity_changed"]
+        assert event["target"] == after.id and event["detail"] == {"previous_snapshot_id": before.id}
 
 
 def test_missing_evidence_is_unknown(topology):
@@ -269,3 +296,58 @@ def test_ldap_discovery_rejects_outside_base_and_wrong_forest_before_identity_se
     root["rootDomainNamingContext"] = [b"DC=unapproved,DC=example"]
     with pytest.raises(DirectoryError, match="LDAP_NAMING_CONTEXT_MISMATCH"):
         collect_ldap(None, reader, {"domain", "forest"})
+
+
+def test_ldap_forest_discovery_reports_cross_references_with_explicit_coverage(monkeypatch):
+    from ldap3 import LEVEL
+
+    from adie.ldap_discovery import forest_domain_observation
+
+    forest_dn = "DC=atelier,DC=example"
+    config = f"CN=Configuration,{forest_dn}"
+    root = {"configurationnamingcontext": [config.encode()]}
+    entries = [
+        {"raw_attributes": {"nCName": [forest_dn.encode()], "dnsRoot": [b"Atelier.Example"]}},
+        {"raw_attributes": {"nCName": [b"DC=independent-tree,DC=example"], "dnsRoot": [b"independent-tree.example"]}},
+    ]
+
+    def read_partitions(connection, base, depth, filter_, attributes, limit):
+        assert base == f"CN=Partitions,{config}" and depth == LEVEL and limit == 100
+        assert "(systemFlags:1.2.840.113556.1.4.803:=3)" in filter_ and "(!(enabled=FALSE))" in filter_
+        assert attributes == ["nCName", "dnsRoot"]
+        return entries, Visibility.OBSERVED
+
+    monkeypatch.setattr("adie.ldap_discovery.paged_entries", read_partitions)
+    observation = forest_domain_observation(None, root, forest_dn, "atelier.example", 100)
+    assert observation.status == Visibility.OBSERVED
+    assert observation.values["domains"] == ["atelier.example", "independent-tree.example"]
+
+    entries.append({"raw_attributes": {"nCName": [b"CN=Untrusted,DC=atelier,DC=example"], "dnsRoot": [b"wrong.example"]}})
+    observation = forest_domain_observation(None, root, forest_dn, "atelier.example", 100)
+    assert observation.status == Visibility.PARTIALLY_OBSERVED
+    assert observation.values == {"domains": ["atelier.example", "independent-tree.example"], "unresolved_references": 1}
+
+    root = {"configurationnamingcontext": [b"CN=Configuration,DC=other,DC=example"]}
+    unavailable = forest_domain_observation(None, root, forest_dn, "atelier.example", 100)
+    assert unavailable.status == Visibility.UNAVAILABLE and unavailable.note == "LDAP_CONFIGURATION_CONTEXT_UNVERIFIED"
+
+
+def test_interrupted_create_observation_does_not_claim_ownership(topology, desired_state):
+    from adie.reconciliation import reconcile_object
+
+    snapshot, scope, _, _ = topology()
+    ref = ObjectRef(kind="ou", path="Created")
+    desired = desired_state(snapshot.profile, ObjectIntent(target=ref))
+    plan = compile_plan(snapshot, desired, scope, "operator")
+    operation, = plan.operations
+    common = {"id": "observation", "task_id": "task", "plan_id": plan.id, "operation_id": operation.id,
+              "reviewed_by": "operator", "source": "dc.atelier.example"}
+    directory = DirectoryFixture(scope)
+    missing = reconcile_object(directory, plan, operation, "apply", common)
+    assert missing.observation == "OBJECT_INCONCLUSIVE" and missing.target_id is None
+    dn = managed_dn(ref, scope)
+    directory.items[dn] = DirectoryObject("pre-existing", "ou", None, "8")
+    matching = reconcile_object(directory, plan, operation, "apply", common)
+    assert matching.observation == "MATCHING_OBJECT_UNATTRIBUTED" and matching.target_id == "pre-existing"
+    directory.items[dn] = DirectoryObject("different", "ou", "Different state", "9")
+    assert reconcile_object(directory, plan, operation, "apply", common).observation == "OBJECT_STATE_DIFFERS"

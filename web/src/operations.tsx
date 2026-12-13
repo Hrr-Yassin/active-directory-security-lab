@@ -154,7 +154,58 @@ export function Assistant({ project, snapshot, show, capable }: { project: strin
       <div className="panel-body"><Callout>Responses cite recorded evidence. The assistant has no directory execution capability.</Callout></div>
     </Panel>
     {capable('assistant') && <CloudEvaluation key={snapshot.id} project={project} snapshot={snapshot} show={show} />}
+    {capable('assistant') && <PolicyExplanations key={snapshot.id} project={project} snapshot={snapshot} show={show} />}
   </div>
+}
+
+type PolicyExplanation = {
+  table_id: string | null
+  controls: { id: string; title: string; status: string; exception_id: string | null
+    basis: { predicate: string; state: string; evidence_id: string | null }[] }[]
+}
+
+function PolicyExplanations({ project, snapshot, show }: { project: string; snapshot: Snapshot; show: ShowEvidence }) {
+  const path = projectPath(project, `/snapshots/${snapshot.id}/policy-explanations`)
+  const [result, setResult] = useState<PolicyExplanation | null>(null)
+  const [selected, setSelected] = useState('')
+  const [review, setReview] = useState<{ outcome: string; latency_ms: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    void request<PolicyExplanation>(path).then(value => { if (live) setResult(value) })
+      .catch(cause => { if (live) setError(problem(cause)) })
+    return () => { live = false }
+  }, [path])
+  async function regenerate() {
+    setBusy(true); setError('')
+    try {
+      setReview(await request<NonNullable<typeof review>>(projectPath(project, '/assistant/policy-table'), json('POST')))
+      setResult(await request<PolicyExplanation>(path))
+    } catch (cause) { setError(problem(cause)) }
+    finally { setBusy(false) }
+  }
+  const control = result?.controls.find(item => item.id === selected) ?? result?.controls[0]
+  return <Panel title="Evidence for policy decisions" caption="Validated OpenRouter decision table applied locally to this snapshot">
+    <div className="panel-body stack compact">
+      <button className="secondary" disabled={busy} onClick={() => void regenerate()}>
+        {busy ? 'Validating…' : 'Generate policy decision table'}
+      </button>
+      {review && <p><Badge value={review.outcome} /> · {(review.latency_ms / 1000).toFixed(2)} seconds</p>}
+      {error && <Callout tone="danger">{error}</Callout>}
+      {result && !result.table_id && <p>Generate a verified table to explain locally evaluated controls.</p>}
+      {control && <>
+        <label>Control explanation<select value={control.id} onChange={event => setSelected(event.target.value)}>
+          {result?.controls.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select></label>
+        <Badge value={control.status} />
+        <ul>{control.basis.map(check => <li key={check.predicate}>
+          {human(check.predicate.replace('/', ' · '))} · {human(check.state)}
+          {check.evidence_id && <EvidenceLink id={check.evidence_id} show={show} />}
+        </li>)}</ul>
+      </>}
+    </div>
+  </Panel>
 }
 
 function CloudEvaluation({ project, snapshot, show }: { project: string; snapshot: Snapshot; show: ShowEvidence }) {
@@ -310,9 +361,21 @@ export function Settings({ profile, session, project, capable, notify }: {
       {domainsError ? <Callout tone="danger">{domainsError}</Callout> : !domains ? <Wait label="Loading domains" />
         : <div className="panel-body mini-list">{Object.entries(domains).map(([domain, entry]) => <div key={domain}>
           <strong>{domain}</strong>
-          {entry.profiles.map(source => <p key={source.id}>{source.label} · {source.observed_at ? date(source.observed_at) : 'Awaiting native discovery'}</p>)}
-          {Object.entries(entry.reported_forests).map(([forest, observation]) =>
-            <p key={forest}>Reported forest {forest} · {observation.members.join(', ') || 'No member domains recorded'}</p>)}
+          {entry.profiles.map(source => {
+            const latest = source.latest_discovery
+            const pending = latest && !['COMPLETED', 'PARTIAL'].includes(latest.status)
+            return <p key={source.id}>{source.label} · {source.observed_at ? date(source.observed_at) : 'No successful discovery'}
+              {source.domain_sid && <small> · {source.domain_sid}</small>}
+              {pending && <small> · {human(latest.status)}{latest.detail && ` · ${human(latest.detail)}`}</small>}</p>
+          })}
+          {Object.entries(entry.reported_forests).map(([forest, observation]) => {
+            const otherDomains = observation.members.filter(member => member !== forest)
+            const partial = observation.membership_sources?.some(source => source.visibility === 'PARTIALLY_OBSERVED')
+            return <p key={forest}>Reported forest {forest}
+              {otherDomains.length > 0 && <small> · Additional domains {otherDomains.join(', ')}</small>}
+              {partial ? <small> · Partial membership coverage</small>
+                : !observation.members.length && <small> · Membership coverage unavailable</small>}</p>
+          })}
         </div>)}</div>}
     </Panel>
     {capable('assistant') && provider?.configured && <Panel title="Model provider" caption="Requirement suggestions and provider usage">

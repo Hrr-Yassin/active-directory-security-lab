@@ -9,7 +9,7 @@ from .discovery import RawInventory, RawLink, RawObject, RawSection, evidence, n
 from .ldap_directory import DirectoryError, open_ldap
 from .membership_verification import read_entry
 from .models import Observation, Snapshot, Visibility, utcnow
-from .settings import LDAP_DISCOVERY_SECTIONS, Profile, Settings
+from .settings import HOST, LDAP_DISCOVERY_SECTIONS, Profile, Settings
 
 METHOD = "LDAPS directory discovery"
 FILTERS = {
@@ -25,6 +25,8 @@ ATTRIBUTES = {
     "group": ["description", "sAMAccountName", "groupType", "member"],
 }
 PAGE_CONTROL = "1.2.840.113556.1.4.319"
+FOREST_DOMAINS = "forest.domains"
+DOMAIN_PARTITIONS = "(&(objectClass=crossRef)(systemFlags:1.2.840.113556.1.4.803:=3)(!(enabled=FALSE)))"
 POLICY_FIELDS = {
     "minPwdLength": "minimum_length", "pwdHistoryLength": "history",
     "lockoutThreshold": "lockout_threshold", "ms-DS-MachineAccountQuota": "machine_account_quota",
@@ -41,16 +43,22 @@ def scalar(attributes, name):
 
 
 def rows(connection, base, depth, kind, limit):
+    return paged_entries(connection, base, depth, FILTERS[kind],
+                         ["objectGUID", "objectSid", "name", *ATTRIBUTES[kind]], limit)
+
+
+def paged_entries(connection, base, depth, filter_, attributes, limit):
     results = []
     cookie = None
+    referred = False
     while len(results) <= limit:
-        connection.search(base, FILTERS[kind], search_scope=depth,
-                          attributes=["objectGUID", "objectSid", "name", *ATTRIBUTES[kind]],
+        connection.search(base, filter_, search_scope=depth, attributes=attributes,
                           paged_size=min(500, limit + 1 - len(results)), paged_cookie=cookie, paged_criticality=True)
         code = connection.result.get("result")
         if code != 0:
             return results, Visibility.ACCESS_DENIED if code == 50 else Visibility.UNAVAILABLE
         page = [item for item in connection.response if item["type"] == "searchResEntry"]
+        referred = referred or any(item["type"] == "searchResRef" for item in connection.response)
         results.extend(page)
         control = connection.result.get("controls", {}).get(PAGE_CONTROL)
         if not control:
@@ -59,21 +67,58 @@ def rows(connection, base, depth, kind, limit):
         if len(results) > limit:
             return results[:limit], Visibility.PARTIALLY_OBSERVED
         if not next_cookie:
-            return results, Visibility.OBSERVED
+            return results, Visibility.PARTIALLY_OBSERVED if referred else Visibility.OBSERVED
         if not page:
             return results, Visibility.PARTIALLY_OBSERVED
         cookie = next_cookie
     return results[:limit], Visibility.PARTIALLY_OBSERVED
 
 
+def domain_name(dn: str | None) -> str | None:
+    if not dn:
+        return None
+    labels = dn.casefold().split(",")
+    if any(not label.startswith("dc=") for label in labels):
+        return None
+    parts = [label[3:] for label in labels]
+    name = ".".join(parts)
+    valid = len(name) <= 253 and all(len(part) <= 63 and HOST.fullmatch(part) and "." not in part for part in parts)
+    return name if valid else None
+
+
+def forest_domain_observation(connection, root, forest_dn, home, limit) -> RawSection:
+    method = "LDAPS forest configuration partition cross-references"
+    config = scalar(root, "configurationNamingContext")
+    if not config or config.casefold() != f"cn=configuration,{forest_dn.casefold()}":
+        return RawSection(status=Visibility.UNAVAILABLE, method=method, note="LDAP_CONFIGURATION_CONTEXT_UNVERIFIED")
+    entries, status = paged_entries(connection, f"CN=Partitions,{config}", LEVEL, DOMAIN_PARTITIONS,
+                                    ["nCName", "dnsRoot"], limit)
+    members = set()
+    unresolved = 0
+    for item in entries:
+        attrs = {key.casefold(): value for key, value in item["raw_attributes"].items()}
+        name = domain_name(scalar(attrs, "nCName"))
+        dns_root = scalar(attrs, "dnsRoot")
+        if name and dns_root and dns_root.casefold() == name:
+            members.add(name)
+        else:
+            unresolved += 1
+    required = {home.casefold(), domain_name(forest_dn)}
+    if status == Visibility.OBSERVED and (unresolved or not required.issubset(members)):
+        status = Visibility.PARTIALLY_OBSERVED
+    if members and not status.usable:
+        status = Visibility.PARTIALLY_OBSERVED
+    return RawSection(status=status, method=method, values={"domains": sorted(members), "unresolved_references": unresolved})
+
+
 def collect_ldap(connection, profile: Profile, requested: set[str]) -> RawInventory:
     root = {key.casefold(): value for key, value in read_entry(
-        connection, "", ["defaultNamingContext", "rootDomainNamingContext", "dnsHostName"],
+        connection, "", ["defaultNamingContext", "rootDomainNamingContext", "configurationNamingContext", "dnsHostName"],
     ).items()}
     base_dn = scalar(root, "defaultNamingContext")
     forest_dn = scalar(root, "rootDomainNamingContext")
     domain_dn = ",".join("DC=" + part for part in profile.expected_domain.split("."))
-    forest = ".".join(part[3:] for part in (forest_dn or "").split(",") if part.lower().startswith("dc="))
+    forest = domain_name(forest_dn)
     if (not base_dn or base_dn.casefold() != domain_dn.casefold() or not forest
             or (profile.expected_forest and forest.casefold() != profile.expected_forest.casefold())):
         raise DirectoryError("LDAP_NAMING_CONTEXT_MISMATCH")
@@ -96,6 +141,7 @@ def collect_ldap(connection, profile: Profile, requested: set[str]) -> RawInvent
                                      "collection_base": base, "collection_depth": profile.collection_depth}),
         "forest": RawSection(status=Visibility.OBSERVED, method="LDAP RootDSE rootDomainNamingContext",
                              values={"name": forest}),
+        FOREST_DOMAINS: forest_domain_observation(connection, root, forest_dn, profile.expected_domain, profile.query_limit),
     }
     forest_id = "forest:" + forest
     entities = [
@@ -197,10 +243,10 @@ def discover_ldap(settings: Settings, profile: Profile) -> Snapshot:
         snapshot.sections["connection"] = Observation(
             evidence=evidence(snapshot, endpoint.host, snapshot.collected_at, "connection", section),
         )
-    snapshot.expected_sections = sorted(requested)
+    snapshot.expected_sections = sorted(requested | {FOREST_DOMAINS})
     snapshot.native_transport = "ldaps"
     if snapshot.domain and profile.ldap_verification and "membership" in requested:
         from .membership_verification import SECTION, verify_memberships
-        snapshot.expected_sections = sorted([*requested, SECTION])
+        snapshot.expected_sections = sorted([*snapshot.expected_sections, SECTION])
         verify_memberships(snapshot, settings, profile.ldap_verification)
     return snapshot

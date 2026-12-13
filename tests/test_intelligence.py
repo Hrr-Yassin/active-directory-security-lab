@@ -242,3 +242,34 @@ def test_native_smb_listing_distinguishes_authentication_failure_from_share_deni
     assert listing_status(1, b"tree connect failed: NT_STATUS_ACCESS_DENIED") == "DENIED"
     assert listing_status(1, b"NT_STATUS_IO_TIMEOUT") == "UNKNOWN"
     assert listing_status(0, b"welcome.txt") == "ALLOWED"
+
+
+def test_policy_table_validation_and_local_attribution(topology):
+    from adie.cloud_policy import PATTERNS, PolicyTable, apply_policy_table, deterministic_result, public_policy_payload, qualified_rows
+
+    snapshot, _, observe, _ = topology()
+    private_marker = "organization-private-field"
+    observe("authentication", {"minimum_length": 10, "history": 24, "complexity": True,
+                               "reversible_encryption": False, "min_age_hours": 24, "private": private_marker})
+    rows = [{"states_present": sorted(input_states), "result": deterministic_result(input_states),
+             "cite_checks_with_state": deterministic_result(input_states)} for input_states in PATTERNS]
+    table = PolicyTable.model_validate({"rows": rows})
+    assert qualified_rows(table)["accepted"]
+    record = {"id": "public-table", "model": cloud_reasoning.MODEL, "table_version": 1,
+              "outcome": "VERIFIED", "table": table.model_dump()}
+    result = apply_policy_table(snapshot, record)
+    decision = next(item for item in result["controls"] if item["id"] == "C01")
+    assert decision["status"] == "NON_COMPLIANT"
+    assert decision["basis"] == [{"predicate": "authentication/minimum_length", "state": "FAIL",
+                                  "evidence_id": snapshot.sections["authentication"].evidence.id}]
+    assert snapshot.domain not in str(public_policy_payload()) and private_marker not in str(public_policy_payload())
+    record["table"]["rows"][0]["cite_checks_with_state"] = "PASS" if rows[0]["result"] != "PASS" else "FAIL"
+    assert apply_policy_table(snapshot, record)["table_id"] is None
+
+
+def test_policy_table_endpoint_rejects_snapshot_input_and_auditors(running):
+    app, _ = running
+    route = PROJECT + "/assistant/policy-table"
+    with session(app, "operator") as operator, session(app, "auditor") as auditor:
+        assert auditor.post(route).status_code == 403
+        assert operator.post(route, json={"snapshot": "private content"}).status_code == 422

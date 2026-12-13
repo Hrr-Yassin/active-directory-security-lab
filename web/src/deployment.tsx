@@ -229,7 +229,7 @@ export function Deployment({ workspace, project, capable, username, selected, se
           </div></Panel></div>
         {plan.blockers.map(item => <Callout tone="danger" key={item}>{item}</Callout>)}
         <Panel title="Operation preview" caption={`${plan.operations.length} typed operations in dependency order`}><OperationTable operations={plan.operations} /></Panel>
-      </> : <Panel title="Native execution runs" caption="LDAP receipts and independent Windows DirectorySearcher verification."
+      </> : <Panel title="Native execution runs" caption="Directory and Windows control receipts with independent verification."
         action={<select aria-label="Execution run type" value={runFilter} onChange={event => setRunFilter(event.target.value)}>
           <option value="all">All runs</option><option value="apply">Apply</option><option value="rollback">Rollback</option>
         </select>}>
@@ -247,8 +247,9 @@ export function Deployment({ workspace, project, capable, username, selected, se
               <span>{finding.target}</span><Badge value={finding.status} />
             </div>)}
             {run.task.status === 'UNKNOWN' && run.task.detail === 'NATIVE_WRITE_INTERRUPTED' &&
-              plan.operations.some(op => op.id === run.task.active_operation && op.kind === 'member') && <div className="panel-body stack compact">
-              <Callout>The operation was interrupted before its receipt was saved. Read the current membership before drafting a recovery plan.</Callout>
+              plan.operations.some(op => op.id === run.task.active_operation &&
+                (['member', 'describe', 'disable'].includes(op.kind) || (op.kind === 'create' && run.task.kind === 'apply'))) && <div className="panel-body stack compact">
+              <Callout>The operation was interrupted before its receipt was saved. Read the current directory state before drafting a recovery plan.</Callout>
               {capable('execute') && <button className="secondary" disabled={busy} onClick={async () => {
                 setBusy(true)
                 try {
@@ -256,13 +257,16 @@ export function Deployment({ workspace, project, capable, username, selected, se
                   reload()
                 } catch (e) { notify(problem(e), 'danger') }
                 finally { setBusy(false) }
-              }}>Read current membership</button>}
+              }}>Read current directory state</button>}
               {run.reconciliation?.map(observation => <div className="split-toolbar" key={observation.id}>
-                <span>{observation.membership === null ? 'Membership inconclusive' : observation.membership ? 'Membership present' : 'Membership absent'} · {observation.source} · revision {observation.revision} · {date(observation.observed_at, true)} UTC</span>
+                <span>{'membership' in observation
+                  ? observation.membership === null ? 'Membership inconclusive' : observation.membership ? 'Membership present' : 'Membership absent'
+                  : observation.observed === null ? 'Object state inconclusive' : display(observation.observed)} · {observation.source}
+                  {observation.revision && ` · revision ${observation.revision}`} · {date(observation.observed_at, true)} UTC</span>
                 <Badge value={observation.observation} />
               </div>)}
             </div>}
-            <div className="table-scroll"><table><thead><tr><th>Operation</th><th>LDAP receipt</th><th>Independent verification</th></tr></thead><tbody>
+            <div className="table-scroll"><table><thead><tr><th>Operation</th><th>Execution receipt</th><th>Independent verification</th></tr></thead><tbody>
               {run.receipts.map(receipt => { const proof = run.verification?.checks.find(item => item.operation_id === receipt.operation_id)
                 const op = plan.operations.find(item => item.id === receipt.operation_id)
                 return <tr key={receipt.operation_id}><td><strong>{human(op?.kind ?? 'operation')} · {op?.target.path}</strong></td><td><Badge value={receipt.status} />

@@ -26,6 +26,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .access import calculate
 from .analysis import answer, lifecycle
 from .auth import Actor, CAPABILITIES
+from .cloud_policy import apply_policy_table, generate_policy_table
 from .cloud_reasoning import Case, assess, assess_local_policy
 from .compliance import Control, ControlException, ExceptionRequest, built_in_controls, control_digest, evaluate
 from .discovery import RawEndpoint, append_endpoint
@@ -39,11 +40,12 @@ from .greenfield import GreenfieldDesign, design_plan
 from .inference import InferenceError, propose, provider_for
 from .integrations import EventReceiptRequest, Exchange, ExchangeItem, ExternalExchange, read_aria_findings, sanitized_events
 from .knowledge import LinkReview, enforce_publication, make_link, project_knowledge
+from .ldap_discovery import FOREST_DOMAINS
 from .ldap_directory import DirectoryError
-from .models import Approval, BusinessIntent, Contract, Description, DesiredState, Key, Plan, Snapshot, SourceSpan, new_id, utcnow
+from .models import Approval, BusinessIntent, Contract, Description, DesiredState, Key, Plan, Snapshot, SourceSpan, Visibility, new_id, utcnow
 from . import oidc
 from .planning import compare, compare_desired_states, compare_snapshots, compile_plan, digest, simulate
-from .reconciliation import MembershipReconciliation, reconcile_membership
+from .reconciliation import Reconciliation, reconcile_directory_write
 from .reports import render, report_data
 from .service import configuration_digest, current_desired, latest_native, record_snapshot, run_task, schedule, workspace
 from .settings import Profile, Settings, load_settings
@@ -107,6 +109,10 @@ class ProviderProbe(Contract):
 
 class CloudCase(Contract):
     case: Case
+
+
+class PolicyTableRequest(Contract):
+    pass
 
 
 def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastAPI:
@@ -358,15 +364,25 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
                 domain["profiles"].append({
                     "id": profile.id, "label": profile.label, "expected_forest": profile.expected_forest,
                     "snapshot_id": snapshot.id if snapshot else None, "observed_at": snapshot.collected_at if snapshot else None,
+                    "domain_sid": snapshot.domain_sid if snapshot else None,
+                    "latest_discovery": store.latest_discovery(conn, current.binding, profile.id),
                 })
                 forest = snapshot.sections.get("forest") if snapshot else None
                 if forest and forest.evidence.visibility.usable and isinstance(name := forest.values.get("name"), str):
-                    record = domain["reported_forests"].setdefault(name.casefold(), {"members": [], "sources": []})
-                    members = forest.values.get("domains")
-                    if isinstance(members, list):
+                    record = domain["reported_forests"].setdefault(name.casefold(), {
+                        "members": [], "sources": [], "membership_sources": [],
+                    })
+                    observation = snapshot.sections.get(FOREST_DOMAINS, forest)
+                    members = observation.values.get("domains")
+                    visibility = observation.evidence.visibility
+                    if isinstance(members, list) and (visibility.usable or visibility == Visibility.PARTIALLY_OBSERVED):
                         record["members"] = sorted(set(record["members"]).union(
                             value.casefold() for value in members if isinstance(value, str)
                         ))
+                    if observation is not forest or isinstance(members, list):
+                        record["membership_sources"].append({
+                            "snapshot_id": snapshot.id, "evidence_id": observation.evidence.id, "visibility": visibility,
+                        })
                     record["sources"].append({"snapshot_id": snapshot.id, "evidence_id": forest.evidence.id})
         return domains
 
@@ -879,13 +895,13 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             return dict(store.task(conn, current.binding, task_id))
 
     @app.get(prefix + "/tasks/{task_id}/reconciliation")
-    def read_reconciliation(task_id: str, current: Actor = Depends(require("read"))) -> list[MembershipReconciliation]:
+    def read_reconciliation(task_id: str, current: Actor = Depends(require("read"))) -> list[Reconciliation]:
         with store.db() as conn:
             store.task(conn, current.binding, task_id)
             return store.list(conn, current.binding, "reconciliation", tag=task_id, limit=30)
 
     @app.post(prefix + "/tasks/{task_id}/reconciliation", status_code=201)
-    def record_reconciliation(task_id: str, current: Actor = Depends(require("execute"))) -> MembershipReconciliation:
+    def record_reconciliation(task_id: str, current: Actor = Depends(require("execute"))) -> Reconciliation:
         with store.db() as conn:
             task = dict(store.task(conn, current.binding, task_id))
             if task["kind"] not in ("apply", "rollback"):
@@ -893,7 +909,7 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             plan = review_plan(conn, current, task["reference"])
         profile = profile_for(current, task["profile"])
         try:
-            evidence = reconcile_membership(cfg, profile, plan, task, current.username)
+            evidence = reconcile_directory_write(cfg, profile, plan, task, current.username)
         except DirectoryError as exc:
             raise HTTPException(409, exc.code) from exc
         with store.db(write=True) as conn:
@@ -968,6 +984,26 @@ def create_app(settings: Settings | None = None, *, enable_worker=True) -> FastA
             snapshot = snapshot_for(conn, current, snapshot_id)
             evaluations = store.list(conn, current.binding, "cloud_evaluation", limit=100)
         return assess_local_policy(snapshot, evaluations)
+
+    @app.post(prefix + "/assistant/policy-table", status_code=201)
+    def create_policy_table(_request: PolicyTableRequest | None = None, current: Actor = Depends(require("assistant"))):
+        organization, project = current.binding
+        if not store.quota(f"cloud-reasoning:{organization}:{project}", 12, 3600):
+            raise HTTPException(429, "Cloud evaluation rate limit reached")
+        result = generate_policy_table() | {"id": new_id(), "at": utcnow().isoformat()}
+        with store.db(write=True) as conn:
+            store.put(conn, current.binding, "cloud_policy_table", result["id"], result, tag=result["outcome"])
+            store.audit(conn, current.binding, current.username, "cloud_policy_table.generated", result["id"],
+                        {"outcome": result["outcome"], "latency_ms": result["latency_ms"]})
+        return result
+
+    @app.get(prefix + "/snapshots/{snapshot_id}/policy-explanations")
+    def policy_explanations(snapshot_id: str, current: Actor = Depends(require("assistant"))):
+        with store.db() as conn:
+            snapshot = snapshot_for(conn, current, snapshot_id)
+            tables = store.list(conn, current.binding, "cloud_policy_table", tag="VERIFIED", limit=1)
+            exceptions = control_exceptions(conn, current, snapshot.profile)
+        return apply_policy_table(snapshot, tables[0] if tables else None, exceptions=exceptions)
 
     @app.get(prefix + "/reports/{snapshot_id}")
     def report(snapshot_id: str, format: Literal["html", "json", "csv", "pdf", "yaml"] = "html",

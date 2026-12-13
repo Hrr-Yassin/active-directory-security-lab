@@ -273,6 +273,14 @@ class Store:
         """, (*binding, limit))
         return [dict(row) for row in rows]
 
+    def latest_discovery(self, conn, binding: Binding, profile: str) -> dict | None:
+        row = conn.execute("""
+            SELECT id, status, detail, created_at, finished_at FROM tasks
+            WHERE organization=? AND project=? AND profile=? AND kind='discovery'
+            ORDER BY created_at DESC LIMIT 1
+        """, (*binding, profile)).fetchone()
+        return dict(row) if row else None
+
     def cancel(self, conn, binding: Binding, task_id: str, actor: str):
         task = self.task(conn, binding, task_id)
         if task["status"] not in ("QUEUED", "RUNNING"):

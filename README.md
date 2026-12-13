@@ -72,6 +72,8 @@ Full results and readiness gates are in the [V3 engineering report](docs/adie/v3
 
 The existing Fedora lab controller was started on its isolated libvirt network, and Virtual Machine Manager opened its SPICE console. This campaign added a typed evidence index, nested membership policy checks, a persisted membership simulation, a domain catalog, and a pinned OpenRouter evaluation path that uses fictional evidence. [Recovery and experimental validation](docs/adie/recovery-validation.md) · [AI evaluation](docs/adie/cloud-evaluation.md)
 
+The forest inventory follow-up validated ordinary-account LDAPS across the Windows lab and a separate Samba directory. It exercised project isolation, replacement of a directory with the same DNS name, recovery from a temporary connection outage and restoration of both domain records. [Forest portability evidence](docs/adie/recovery-validation.md#native-forest-inventory-and-project-isolation)
+
 ## Quick start
 
 Use Python 3.11, Node.js 22 and a Windows management endpoint with approved access. A read-only profile is sufficient for discovery, comparison and reporting.
@@ -91,6 +93,7 @@ Set the actual endpoint, domain and credential reference in the private profile.
 | Environment or capability | Status |
 | --- | --- |
 | Existing Windows Server 2022 AD DS on KVM/libvirt | **NATIVELY VERIFIED** for measured discovery and isolated configured controls |
+| Samba 4.24.3 in rootless Podman | **NATIVELY VERIFIED** for the tested LDAPS inventory, forest catalog and scoped simulation |
 | Windows 11 Home | **PARTIALLY VERIFIED** through the endpoint capture. Managed policy and LAPS are **BLOCKED BY INFRASTRUCTURE**. |
 | Physical hosts, Hyper-V, VMware, Proxmox, Azure VMs and EC2 | **IMPLEMENTED BUT UNVERIFIED** for the shared Windows and LDAP interfaces. Five fictional models exercise portability. |
 | Dedicated greenfield forest | **BLOCKED BY INFRASTRUCTURE** for native forest creation. The designer and gated Windows workflow are available for review. |

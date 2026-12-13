@@ -1,4 +1,4 @@
-"""Train a bounded policy explanation table on public logic and apply it locally."""
+"""Generate a bounded policy explanation table from public logic and apply it locally."""
 from itertools import combinations
 import json
 from time import monotonic
@@ -8,7 +8,7 @@ import httpx
 from pydantic import Field, ValidationError
 
 from .cloud_reasoning import CloudError, MODEL, request_tool
-from .compliance import built_in_controls, control_applicability, control_digest, evaluate, evaluate_value
+from .compliance import ControlException, built_in_controls, control_applicability, control_digest, evaluate, evaluate_value
 from .models import Contract, Snapshot
 
 CHECK_STATES = ("PASS", "FAIL", "UNKNOWN")
@@ -86,7 +86,7 @@ def generate_policy_table() -> dict:
     return result | {"latency_ms": round((monotonic() - started) * 1000)}
 
 
-def apply_policy_table(snapshot: Snapshot, record: dict | None) -> dict:
+def apply_policy_table(snapshot: Snapshot, record: dict | None, *, exceptions: list[ControlException] | None = None) -> dict:
     result = {"snapshot_id": snapshot.id, "table_id": None, "model": MODEL, "controls": []}
     if (not record or record.get("outcome") != "VERIFIED" or record.get("model") != MODEL
             or record.get("table_version") != TABLE_VERSION):
@@ -100,7 +100,7 @@ def apply_policy_table(snapshot: Snapshot, record: dict | None) -> dict:
     result["table_id"] = record["id"]
     by_pattern = {frozenset(row.states_present): row for row in table.rows}
     controls = built_in_controls()
-    for rule, finding in zip(controls, evaluate(snapshot, controls), strict=True):
+    for rule, finding in zip(controls, evaluate(snapshot, controls, exceptions=exceptions), strict=True):
         if not rule.predicates or control_applicability(snapshot, rule) is not True:
             continue
         checks = []
@@ -111,9 +111,10 @@ def apply_policy_table(snapshot: Snapshot, record: dict | None) -> dict:
             section = snapshot.sections.get(predicate.section)
             checks.append({"predicate": key, "state": state, "evidence_id": section.evidence.id if section else None})
         row = by_pattern[frozenset(check["state"] for check in checks)]
-        if BASELINE_STATUS[row.result] != finding.status:
+        expected_status = "NON_COMPLIANT" if finding.status == "APPROVED_EXCEPTION" else finding.status
+        if BASELINE_STATUS[row.result] != expected_status:
             continue
         result["controls"].append({"id": rule.id, "title": rule.title, "status": finding.status,
-                                   "control_digest": control_digest(rule),
+                                   "control_digest": control_digest(rule), "exception_id": finding.exception_id,
                                    "basis": [check for check in checks if check["state"] == row.cite_checks_with_state]})
     return result

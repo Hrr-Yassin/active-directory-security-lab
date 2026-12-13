@@ -21,8 +21,11 @@ export interface MembershipSimulation {
   policy_violations_after: MembershipFinding[]
 }
 export interface DomainObservation {
-  profiles: { id: string; label: string; snapshot_id: string | null; observed_at: string | null }[]
-  reported_forests: Record<string, { members: string[] }>
+  profiles: {
+    id: string; label: string; snapshot_id: string | null; observed_at: string | null; domain_sid: string | null
+    latest_discovery?: Pick<Task, 'id' | 'status' | 'detail' | 'created_at' | 'finished_at'> | null
+  }[]
+  reported_forests: Record<string, { members: string[]; membership_sources: { evidence_id: string; visibility: Visibility }[] }>
 }
 export interface Snapshot { id: string; version: number; profile: string; mode: string; collected_at: string; domain: string | null; base_dn: string | null; expected_sections?: string[]; sections: Record<string, Fact>; entities: Entity[]; relationships: Edge[] }
 export interface SnapshotSummary { id: string; version: number; mode: string; collected_at: string; entity_count: number; domain: string | null; visibility: Record<string, number> }
@@ -62,7 +65,8 @@ export interface Impact { affected_users: string[]; affected_computers: string[]
 export interface Approval { approver: string; requester: string; plan_digest: string; expires_at: string }
 export interface Receipt { operation_id: string; status: string; evidence_id: string; timestamp: string; code: string | null; observed: unknown }
 export interface MembershipReconciliation { id: string; observation: 'PRECONDITION_OBSERVED' | 'POSTCONDITION_OBSERVED' | 'MEMBERSHIP_INCONCLUSIVE'; observed_at: string; membership: boolean | null; source: string; revision: string }
-export interface PlanDetail { plan: Plan; simulation: Impact; approvals: Partial<Record<'apply' | 'rollback', Approval>>; runs: { task: Task; receipts: Receipt[]; verification: { source?: string; method: string; collected_at?: string; checks: { operation_id: string; status: string; evidence_id: string }[] } | null; preflight?: { findings: Finding[]; observations: Record<string, Fact> } | null; reconciliation?: MembershipReconciliation[] }[] }
+export interface ObjectReconciliation { id: string; observation: string; observed_at: string; operation_kind: 'create' | 'describe' | 'disable'; observed: unknown; source: string; revision: string | null }
+export interface PlanDetail { plan: Plan; simulation: Impact; approvals: Partial<Record<'apply' | 'rollback', Approval>>; runs: { task: Task; receipts: Receipt[]; verification: { source?: string; method: string; collected_at?: string; checks: { operation_id: string; status: string; evidence_id: string }[] } | null; preflight?: { findings: Finding[]; observations: Record<string, Fact> } | null; reconciliation?: (MembershipReconciliation | ObjectReconciliation)[] }[] }
 export interface Control { id: string; title: string; description: string; status: string; scope: string; source: string; severity: string; expected: unknown; observed: unknown; evidence_id: string | null; recommendation: string; limitation: string }
 export interface CompliancePoint { id: string; version: number; collected_at: string; counts: Record<string, number> }
 export interface Change { change: string; object: string; target?: string; fields: string[]; evidence: string[] }

@@ -44,7 +44,10 @@ def record_snapshot(store: Store, conn, binding: Binding, snapshot: Snapshot, pr
     desired = current_desired(store, conn, binding, saved.profile)
     unaligned = [finding.model_dump(mode="json") for finding in compare(saved, desired, profile.scope_dn)
                  if finding.status in ("DIFFERENT", "MISSING")] if desired and profile else []
-    comparable = bool(previous and previous.domain == saved.domain
+    replaced_domain = bool(previous and previous.domain == saved.domain and previous.differs_in_domain_identity(saved))
+    if replaced_domain:
+        store.audit(conn, binding, actor, "directory.identity_changed", saved.id, {"previous_snapshot_id": previous.id})
+    comparable = bool(previous and previous.domain == saved.domain and not replaced_domain
                       and (previous.native_transport or "psrp") == (saved.native_transport or "psrp"))
     change = compare_snapshots(previous, saved) if comparable else []
     substantive = [entry for entry in change if entry["change"] != "VISIBILITY_CHANGED"]
@@ -95,10 +98,7 @@ def schedule(store: Store, settings: Settings):
             for profile in project.profiles:
                 if not profile.interval_seconds:
                     continue
-                row = conn.execute("""
-                    SELECT created_at FROM tasks WHERE organization=? AND project=? AND profile=? AND kind='discovery'
-                    ORDER BY created_at DESC LIMIT 1
-                """, (*binding, profile.id)).fetchone()
+                row = store.latest_discovery(conn, binding, profile.id)
                 if not row or (now - datetime.fromisoformat(row["created_at"])).total_seconds() >= profile.interval_seconds:
                     exists = conn.execute("""
                         SELECT 1 FROM tasks WHERE organization=? AND project=? AND profile=? AND kind='discovery'

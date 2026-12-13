@@ -73,6 +73,8 @@ An organization can enroll one exact OIDC issuer with its authorization, token a
 
 Use one profile per scoped directory endpoint. The [multi-domain example](../../profiles/multisite.example.toml) keeps collection settings and credentials independent. Configure an owner-only `secret_directory` when the service injects credentials separately from the workspace runtime.
 
+Settings shows each profile's last successful observation alongside its latest discovery attempt, including failure details. `GET /api/v1/projects/{project}/directory-domains` returns the observed domain SID, completed snapshot reference and forest membership evidence. A reported forest member needs its own enrolled endpoint for object collection. A rebuilt domain with the same DNS name and a different observed SID starts a separate drift history. [Forest inventory and recovery validation](recovery-validation.md#native-forest-inventory-and-project-isolation)
+
 ## Greenfield workflow
 
 Run `python -m adie schema --kind greenfield` for the design contract and `python -m adie greenfield design.json` to compile approved inputs. The console can also preserve a design linked to the desired configuration. Resolve missing inputs before enrolling a machine.

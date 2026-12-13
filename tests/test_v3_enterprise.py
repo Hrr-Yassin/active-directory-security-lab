@@ -252,3 +252,30 @@ def test_recovered_workspace_starts_with_grants_and_no_automatic_pending_writes(
     with reopened.state.store.db() as conn:
         assert reopened.state.store.task(conn, binding, unknown["id"])["status"] == "UNKNOWN"
         assert reopened.state.store.task(conn, binding, queued["id"])["status"] == "CANCELLED"
+
+
+def test_access_projection_keeps_original_and_simulated_group_indexes_separate(topology):
+    from adie.planning import access_projections
+
+    snapshot, _, _, entity = topology()
+    user = entity(ObjectRef(kind="user", path="Reader"), "reader", {"enabled": True}, "S-1-5-21-12-23-34-1200")
+    group = entity(ObjectRef(kind="group", path="Group"), "readers", {"category": "Security"}, TRUSTEE["sid"])
+    snapshot.relationships.append(Relationship(source_id=user.id, target_id=group.id, kind="member_of",
+                                               evidence_id=snapshot.sections["membership"].evidence.id))
+    for identifier in ("first", "second"):
+        snapshot.entities.append(user.model_copy(update={
+            "id": identifier, "kind": "resource", "dn": None, "sid": None,
+            "attributes": {
+                "share_access": [{"trustee": "Everyone", "access": "Allow", "rights": "Read"}],
+                "ntfs_acl": [{"sid": group.sid, "access": "Allow", "rights_mask": 1}],
+                "ntfs_canonical": True,
+            },
+        }))
+    projected = snapshot.model_copy(update={"relationships": []})
+    rows, omitted = access_projections(snapshot, projected, {user.id}, {"second", "first"})
+    assert omitted == 0
+    assert [(row["resource_id"], row["before"], row["after"]) for row in rows] == [
+        ("first", "CALCULATED_ALLOW", "CALCULATED_DENY"),
+        ("second", "CALCULATED_ALLOW", "CALCULATED_DENY"),
+    ]
+    assert snapshot.relationships[0].target_id == group.id

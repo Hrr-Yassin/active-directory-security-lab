@@ -5,7 +5,7 @@ from itertools import combinations
 import json
 from typing import NamedTuple
 
-from .access import PrincipalResolver, calculate
+from .access import AccessEvaluator, PrincipalResolver
 from .compliance import evaluate_value
 from .discovery import parent_dn
 from .models import (
@@ -237,6 +237,8 @@ def compare_desired_states(before: DesiredState, after: DesiredState) -> list[di
 def compare_snapshots(before: Snapshot, after: Snapshot) -> list[dict]:
     if before.profile != after.profile or before.mode != after.mode or before.domain != after.domain:
         raise ValueError("Snapshots must describe the same profile, domain, and collection mode")
+    if before.differs_in_domain_identity(after):
+        raise ValueError("Snapshots have different observed domain SIDs")
     if (before.native_transport or "psrp") != (after.native_transport or "psrp"):
         raise ValueError("Snapshots must use the same directory discovery transport")
     old = {item.id: item for item in before.entities}
@@ -286,6 +288,7 @@ def compare_snapshots(before: Snapshot, after: Snapshot) -> list[dict]:
     # These observations represent actual configuration. Volatile counters, clock
     # values, replication statistics and signature age have their own health views.
     config_sections = {
+        "forest": ("domains",), "forest.domains": ("domains",),
         "authentication": None, "authentication_objects": None, "delegation": ("rows",),
         "host.audit": None, "host.firewall": None, "host.lsa": None, "host.smb": None,
         "host.laps_effective": ("backup_directory", "encrypt_password", "password_length"),
@@ -556,15 +559,19 @@ def access_projections(snapshot: Snapshot, projected: Snapshot, affected: set[st
     users = sorted(item.id for item in snapshot.entities if item.kind == "user" and item.id in affected
                    and item.evidence.visibility.usable)
     resources = sorted(resources)
+    if not users or not resources:
+        return [], 0
     limit = 120
     omitted = max(0, len(users) * len(resources) - limit)
+    before = AccessEvaluator(snapshot)
+    after = AccessEvaluator(projected)
     rows = []
     for principal in users:
         for resource in resources:
             if len(rows) >= limit:
                 return rows, omitted
-            actual = calculate(snapshot, principal, resource, "list")
-            forecast = calculate(projected, principal, resource, "list")
+            actual = before.calculate(principal, resource, "list")
+            forecast = after.calculate(principal, resource, "list")
             rows.append({
                 "principal_id": principal, "resource_id": resource, "operation": "list", "before": actual["status"],
                 "after": forecast["status"], "evidence_ids": sorted(set(actual["evidence_ids"] + forecast["evidence_ids"])),

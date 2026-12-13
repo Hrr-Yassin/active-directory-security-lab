@@ -154,6 +154,7 @@ def run(page, origin, binding, password, settings, profile, args):
 
     cloud = None
     live_policy = None
+    explanations = None
     if args.cloud:
         page.goto(origin + "/#assistant")
         page.get_by_label("Evidence case").select_option("equal")
@@ -165,6 +166,26 @@ def run(page, origin, binding, password, settings, profile, args):
         assert live_policy["observed_minimum"] == measured["password_minimum"]
         assert live_policy["evidence_id"] in evidence["records"]
         expect(page.get_by_text("Observed domain minimum", exact=True)).to_be_visible()
+    if args.policy_cloud:
+        page.goto(origin + "/#assistant")
+        with page.expect_response(lambda response: response.url.endswith("/policy-table"), timeout=40_000) as pending:
+            page.get_by_role("button", name="Generate policy decision table").click()
+        policy_table = checked(pending.value)
+        if policy_table["outcome"] != "VERIFIED":
+            raise RuntimeError(f"OpenRouter policy table returned {policy_table['outcome']}")
+        explained = checked(page.request.get(snapshot_url + "/policy-explanations"))
+        baseline = {item["id"]: item["status"] for item in checked(page.request.get(snapshot_url + "/compliance"))}
+        assert explained["table_id"] == policy_table["id"]
+        assert all(item["status"] == baseline[item["id"]] for item in explained["controls"])
+        assert all(check["evidence_id"] is None or check["evidence_id"] in evidence["records"]
+                   for item in explained["controls"] for check in item["basis"])
+        assert {"C01", "C02", "C05", "C06"} <= {item["id"] for item in explained["controls"]}
+        page.get_by_label("Control explanation").select_option("C01")
+        expect(page.get_by_role("heading", name="Evidence for policy decisions")).to_be_visible()
+        page.screenshot(path=args.output / "policy-explanations.png", full_page=True)
+        explanations = {"model": policy_table["model"], "validated_patterns": policy_table["validation"],
+                        "latency_ms": policy_table["latency_ms"], "live_controls": len(explained["controls"]),
+                        "local_baseline_agreement": len(explained["controls"])}
 
     return {
         "task_status": task["status"], "discovery_seconds": round(elapsed, 3),
@@ -178,6 +199,7 @@ def run(page, origin, binding, password, settings, profile, args):
         "ldap_membership": ldap_membership, "primary_membership_removal_rejected": True if primary else None,
         "ldap_token": ldap_token,
         "local_password_assessment": live_policy,
+        "policy_explanations": explanations,
     }
 
 
@@ -191,6 +213,7 @@ def main():
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--browser", type=Path, help="Use an existing Chromium executable")
     parser.add_argument("--cloud", action="store_true")
+    parser.add_argument("--policy-cloud", action="store_true", help="Generate and apply the public policy table")
     args = parser.parse_args()
     os.umask(0o077)
     if not Path("web/dist/index.html").is_file():

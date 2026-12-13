@@ -2,6 +2,7 @@
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from functools import cached_property
 import re
 from typing import Literal
 
@@ -149,53 +150,6 @@ def acl_graph(snapshot: Snapshot) -> dict:
                                "categories": dict(categories), "unresolved": unresolved}}
 
 
-def observed_token(snapshot: Snapshot, principal: Entity) -> tuple[set[str], set[str], bool]:
-    membership = snapshot.sections.get("membership")
-    usable = bool(membership and membership.evidence.visibility.usable)
-    groups = {item.id: item for item in snapshot.entities if item.kind == "group" and item.evidence.visibility.usable}
-    outgoing: dict[str, set[str]] = defaultdict(set)
-    for edge in snapshot.relationships:
-        if edge.kind == "member_of":
-            outgoing[edge.source_id].add(edge.target_id)
-    possible: set[str] = set()
-    if membership and membership.evidence.visibility == Visibility.PARTIALLY_OBSERVED:
-        missing = membership.values.get("unresolved_member_group_ids")
-        # These targets are recorded only when the complete native read lost
-        # direct member references while resolving the graph.
-        if isinstance(missing, list) and missing and all(isinstance(item, str) for item in missing):
-            visited_groups = set(missing)
-            pending = deque(sorted(visited_groups))
-            usable = True
-            while pending:
-                identifier = pending.popleft()
-                group = groups.get(identifier)
-                if not group or not group.sid or not SID.fullmatch(group.sid):
-                    usable = False
-                    break
-                possible.add(group.sid.upper())
-                parents = outgoing[identifier] - visited_groups
-                visited_groups.update(parents)
-                pending.extend(parents)
-    visited, queue = {principal.id}, deque([principal.id])
-    # Denotes an ordinary authenticated SMB session in the snapshot model.
-    token = {principal.sid.upper(), "S-1-1-0", "S-1-5-11", "S-1-5-2"}
-    while queue:
-        for identifier in outgoing[queue.popleft()] - visited:
-            visited.add(identifier)
-            group = groups.get(identifier)
-            if not group or not group.sid or "category" not in group.attributes:
-                usable = False
-            elif str(group.attributes["category"]).casefold() == "security":
-                token.add(group.sid.upper())
-                queue.append(identifier)
-    rid = principal.attributes.get("primary_group_rid")
-    if type(rid) is int:
-        sid = f"{principal.sid.rpartition('-')[0]}-{rid}".upper()
-        if sid not in token:
-            usable = False
-    return token, possible - token, usable
-
-
 def aces_decision(entries, resolver: PrincipalResolver, resource: Entity, token: set[str], operation: str, *,
                   share: bool, possible: set[str]):
     if not isinstance(entries, list) or not share and resource.attributes.get("ntfs_canonical") is not True:
@@ -244,31 +198,105 @@ def aces_decision(entries, resolver: PrincipalResolver, resource: Entity, token:
     return "UNKNOWN" if unknown else "ALLOW" if "ALLOW" in matched else "DENY"
 
 
+class AccessEvaluator:
+    """Reuse graph indexes and token projections for a single unchanged snapshot."""
+
+    def __init__(self, snapshot: Snapshot):
+        self.snapshot = snapshot
+        self.entities = {item.id: item for item in snapshot.entities if item.evidence.visibility.usable}
+        self._tokens: dict[str, tuple[set[str], set[str], bool]] = {}
+
+    @cached_property
+    def _membership_graph(self):
+        membership = self.snapshot.sections.get("membership")
+        usable = bool(membership and membership.evidence.visibility.usable)
+        groups = {item.id: item for item in self.entities.values() if item.kind == "group"}
+        outgoing: dict[str, set[str]] = defaultdict(set)
+        for edge in self.snapshot.relationships:
+            if edge.kind == "member_of":
+                outgoing[edge.source_id].add(edge.target_id)
+        possible: set[str] = set()
+        if membership and membership.evidence.visibility == Visibility.PARTIALLY_OBSERVED:
+            missing = membership.values.get("unresolved_member_group_ids")
+            # These targets are recorded only when the complete native read lost
+            # direct member references while resolving the graph.
+            if isinstance(missing, list) and missing and all(isinstance(item, str) for item in missing):
+                visited_groups = set(missing)
+                pending = deque(sorted(visited_groups))
+                usable = True
+                while pending:
+                    identifier = pending.popleft()
+                    group = groups.get(identifier)
+                    if not group or not group.sid or not SID.fullmatch(group.sid):
+                        usable = False
+                        break
+                    possible.add(group.sid.upper())
+                    parents = outgoing[identifier] - visited_groups
+                    visited_groups.update(parents)
+                    pending.extend(parents)
+        return groups, outgoing, possible, usable
+
+    @cached_property
+    def _resolver(self) -> PrincipalResolver:
+        return PrincipalResolver(self.snapshot)
+
+    def observed_token(self, principal: Entity) -> tuple[set[str], set[str], bool]:
+        if cached := self._tokens.get(principal.id):
+            return cached
+        groups, outgoing, possible, usable = self._membership_graph
+        visited, queue = {principal.id}, deque([principal.id])
+        # Denotes an ordinary authenticated SMB session in the snapshot model.
+        token = {principal.sid.upper(), "S-1-1-0", "S-1-5-11", "S-1-5-2"}
+        while queue:
+            for identifier in outgoing[queue.popleft()] - visited:
+                visited.add(identifier)
+                group = groups.get(identifier)
+                if not group or not group.sid or "category" not in group.attributes:
+                    usable = False
+                elif str(group.attributes["category"]).casefold() == "security":
+                    token.add(group.sid.upper())
+                    queue.append(identifier)
+        rid = principal.attributes.get("primary_group_rid")
+        if type(rid) is int:
+            sid = f"{principal.sid.rpartition('-')[0]}-{rid}".upper()
+            if sid not in token:
+                usable = False
+        result = token, possible - token, usable
+        self._tokens[principal.id] = result
+        return result
+
+    def calculate(self, principal_id: str, resource_id: str, operation: Literal["list", "create"]) -> dict:
+        principal, resource = self.entities.get(principal_id), self.entities.get(resource_id)
+        if not principal or principal.kind != "user" or not resource or resource.kind != "resource":
+            raise ValueError("Choose an observed directory user and SMB resource")
+        source = {"principal_id": principal_id, "resource_id": resource_id, "operation": operation,
+                  "evidence_ids": [principal.evidence.id, resource.evidence.id]}
+        if not principal.sid or principal.attributes.get("enabled") is not True:
+            return source | {"status": "UNKNOWN", "share": "UNKNOWN", "ntfs": "UNKNOWN",
+                             "reason": "A currently enabled principal and its SID are required."}
+        token, possible, bounded = self.observed_token(principal)
+        if not bounded:
+            if membership := self.snapshot.sections.get("membership"):
+                source["evidence_ids"].append(membership.evidence.id)
+            return source | {"status": "UNKNOWN", "share": "UNKNOWN", "ntfs": "UNKNOWN",
+                             "reason": "The observed token membership is incomplete."}
+        resolver = self._resolver
+        share = aces_decision(resource.attributes.get("share_access"), resolver, resource, token, operation,
+                              share=True, possible=possible)
+        ntfs = aces_decision(resource.attributes.get("ntfs_acl"), resolver, resource, token, operation,
+                             share=False, possible=possible)
+        status = "CALCULATED_DENY" if "DENY" in {share, ntfs} else "CALCULATED_ALLOW" if share == ntfs == "ALLOW" else "UNKNOWN"
+        return source | {"status": status, "share": share, "ntfs": ntfs, "evidence_ids": [
+            *source["evidence_ids"], self.snapshot.sections["membership"].evidence.id,
+        ], "reason": ("Unresolved member references can affect this resource's ACL decision. "
+                       if possible and "UNKNOWN" in {share, ntfs} else "")
+                      + "Candidate for a normal SMB logon using the observed token, share and root directory DACL. "
+                        "Live verification is needed for local or dynamic groups, SID history, traversal, restricted tokens and applicable policies."}
+
+
+def observed_token(snapshot: Snapshot, principal: Entity) -> tuple[set[str], set[str], bool]:
+    return AccessEvaluator(snapshot).observed_token(principal)
+
+
 def calculate(snapshot: Snapshot, principal_id: str, resource_id: str, operation: Literal["list", "create"]) -> dict:
-    entities = {item.id: item for item in snapshot.entities if item.evidence.visibility.usable}
-    principal, resource = entities.get(principal_id), entities.get(resource_id)
-    if not principal or principal.kind != "user" or not resource or resource.kind != "resource":
-        raise ValueError("Choose an observed directory user and SMB resource")
-    source = {"principal_id": principal_id, "resource_id": resource_id, "operation": operation,
-              "evidence_ids": [principal.evidence.id, resource.evidence.id]}
-    if not principal.sid or principal.attributes.get("enabled") is not True:
-        return source | {"status": "UNKNOWN", "share": "UNKNOWN", "ntfs": "UNKNOWN",
-                         "reason": "A currently enabled principal and its SID are required."}
-    token, possible, bounded = observed_token(snapshot, principal)
-    if not bounded:
-        if membership := snapshot.sections.get("membership"):
-            source["evidence_ids"].append(membership.evidence.id)
-        return source | {"status": "UNKNOWN", "share": "UNKNOWN", "ntfs": "UNKNOWN",
-                         "reason": "The observed token membership is incomplete."}
-    resolver = PrincipalResolver(snapshot)
-    share = aces_decision(resource.attributes.get("share_access"), resolver, resource, token, operation,
-                          share=True, possible=possible)
-    ntfs = aces_decision(resource.attributes.get("ntfs_acl"), resolver, resource, token, operation,
-                         share=False, possible=possible)
-    status = "CALCULATED_DENY" if "DENY" in {share, ntfs} else "CALCULATED_ALLOW" if share == ntfs == "ALLOW" else "UNKNOWN"
-    return source | {"status": status, "share": share, "ntfs": ntfs, "evidence_ids": [
-        *source["evidence_ids"], snapshot.sections["membership"].evidence.id,
-    ], "reason": ("Unresolved member references can affect this resource's ACL decision. "
-                   if possible and "UNKNOWN" in {share, ntfs} else "")
-                  + "Candidate for a normal SMB logon using the observed token, share and root directory DACL. "
-                    "Live verification is needed for local or dynamic groups, SID history, traversal, restricted tokens and applicable policies."}
+    return AccessEvaluator(snapshot).calculate(principal_id, resource_id, operation)
