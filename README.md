@@ -1,12 +1,30 @@
-# Active Directory Intelligence Engine · V3
+![ADIE](assets/hero.svg)
 
-**ADIE turns French and English enterprise requirements into source-linked Active Directory designs, scoped Windows changes, and verifiable evidence.**
+# ADIE
 
-[![ADIE validation](https://github.com/Hrr-Yassin/active-directory-security-lab/actions/workflows/adie-validation.yml/badge.svg?branch=main)](https://github.com/Hrr-Yassin/active-directory-security-lab/actions/workflows/adie-validation.yml)
+**ADIE turns French and English enterprise requirements into source-linked Active Directory designs, scoped Windows changes and verifiable evidence.**
 
-[Quick start](#quick-start) · [Measured results](#measured-results) · [Compatibility](#compatibility) · [Screenshot gallery](docs/evidence/README.md)
+![Windows controls 5/5 verified](https://img.shields.io/badge/Windows_controls-5/5_verified-2ea44f?style=flat-square) ![extraction recall 35/35](https://img.shields.io/badge/extraction_recall-35/35-1f6feb?style=flat-square) ![test data fictional](https://img.shields.io/badge/test_data-fictional-6e7681?style=flat-square)
 
-[![ADIE V3 enterprise overview from the existing Windows Server 2022 directory](docs/evidence/screenshots/adie-v3-native-overview.png)](docs/evidence/screenshots/adie-v3-native-overview.png)
+[Status and roadmap](#status-and-roadmap) · [Portfolio](https://github.com/Hrr-Yassin) · [LinkedIn](https://linkedin.com/in/yassine-elharran)
+
+## Overview
+
+Identity rules usually live in documents, while the real directory drifts away from them. ADIE closes that gap: **every setting should trace back to a written requirement, a human approval and a verification**.
+
+## Status and roadmap
+
+| Capability | Scope | Status |
+| --- | --- | --- |
+| **Understand requirements** | Bilingual documents become typed, cited proposals | Verified |
+| **Know the directory** | Read-only discovery, access paths and history | Verified |
+| **Simulate before changing** | Differences, dependencies and candidate access, with unknowns shown | Partial |
+| **Change safely** | Separate approver, live checks, verification and rollback on scoped controls | Partial |
+| **Stay compliant** | Scheduled collection and drift detection over long periods | Partial |
+| **Manage real clients** | Effective Group Policy and LAPS on a domain-joined endpoint | Planned |
+| **Production readiness** | Enterprise sign-on, external secrets, second forest | Planned |
+
+**Verified**: measured in the lab. **Partial**: measured in part. **Planned**: not yet built or proven.
 
 ## How it works
 
@@ -68,12 +86,6 @@ The FastAPI control plane and React console use a single durable SQLite worker. 
 
 Full results and readiness gates are in the [V3 engineering report](docs/adie/v3-acceptance.md). The earlier V2 LDAP campaign independently verified and reversed **7/7** operations. [V2 acceptance evidence](docs/adie/acceptance.md)
 
-## December 2026 lab recovery
-
-The existing Fedora lab controller was started on its isolated libvirt network, and Virtual Machine Manager opened its SPICE console. This campaign added a typed evidence index, nested membership policy checks, a persisted membership simulation, a domain catalog, and a pinned OpenRouter evaluation path that uses fictional evidence. [Recovery and experimental validation](docs/adie/recovery-validation.md) · [AI evaluation](docs/adie/cloud-evaluation.md)
-
-The forest inventory follow-up validated ordinary-account LDAPS across the Windows lab and a separate Samba directory. It exercised project isolation, replacement of a directory with the same DNS name, recovery from a temporary connection outage and restoration of both domain records. [Forest portability evidence](docs/adie/recovery-validation.md#native-forest-inventory-and-project-isolation)
-
 ## Quick start
 
 Use Python 3.11, Node.js 22 and a Windows management endpoint with approved access. A read-only profile is sufficient for discovery, comparison and reporting.
@@ -100,3 +112,9 @@ Set the actual endpoint, domain and credential reference in the private profile.
 | Entra ID and hybrid identity | **NOT SUPPORTED** as directory connectors |
 
 Domain-wide security controls and native service-identity changes require dedicated scope and validation. [V3 compatibility and limitations](docs/adie/v3-acceptance.md#compatibility)
+
+## December 2026 lab recovery
+
+The existing Fedora lab controller was started on its isolated libvirt network, and Virtual Machine Manager opened its SPICE console. This campaign added a typed evidence index, nested membership policy checks, a persisted membership simulation, a domain catalog, and a pinned OpenRouter evaluation path that uses fictional evidence. [Recovery and experimental validation](docs/adie/recovery-validation.md) · [AI evaluation](docs/adie/cloud-evaluation.md)
+
+The forest inventory follow-up validated ordinary-account LDAPS across the Windows lab and a separate Samba directory. It exercised project isolation, replacement of a directory with the same DNS name, recovery from a temporary connection outage and restoration of both domain records. [Forest portability evidence](docs/adie/recovery-validation.md#native-forest-inventory-and-project-isolation)
